@@ -49,9 +49,39 @@ It starts with a steel enclosure and an air interior.
 - **New room** creates a fresh enclosure. Undo can recover the previous blueprint.
 - **Slot 1/2/3** selects a slot; **Save** writes it and **Load** restores it.
   Saving replaces the selected slot. Slots and the autosaved working draft persist
-  in Noita's mod settings across new games and mod reinstalls. They are local to
-  your Noita settings, not files inside this repository. A completed paint stroke,
-  loading, undoing, and entering play-test save the working draft.
+  in Noita's mod settings across new games and mod reinstalls. A completed paint
+  stroke, loading, undoing, and entering play-test save the working draft.
+- **Delete blueprint slot** clears the selected blueprint slot after confirmation.
+
+### Save room and course files in this repository
+
+On Windows, Noita stores the draft, blueprint slots, and named rooms in
+`%USERPROFILE%\AppData\LocalLow\Nolla_Games_Noita\save00\mod_settings.bin`.
+From the repository root, leave this command running in a terminal and click
+**Sync rooms to repo** in the editor:
+
+```powershell
+uv run noita-rl sync-rooms --on-request
+```
+
+The terminal reports completion after Noita writes its settings file. If the
+request is still pending, exit Noita normally to let it finish writing. You can
+also run `uv run noita-rl sync-rooms` for a one-time copy of existing saves, or
+leave this command running for continuous sync:
+
+```powershell
+uv run noita-rl sync-rooms --watch
+```
+
+Sync copies named rooms to `rooms/room-<name>.json`, blueprint slots to
+`rooms/editor/slot-<number>.json`, and the working draft to `rooms/editor/draft.json`.
+Use **Save course** to save the current course into a slot. Sync writes each
+occupied slot to `courses/slot-<number>.json`. The `room_order` list shows the
+room names in play order, including repeats. The `rooms` list embeds the
+blueprints in the same order so the file can be used for headless training.
+Previously exported JSON files remain available after in-game deletion. Use
+`--settings` for a different save file, `--out` for room files, and `--courses-out`
+for course files. Course files go in `courses/` next to the room directory by default.
 
 ### The task: what the agent must learn
 
@@ -92,6 +122,11 @@ vegetation, or biome enemy spawns around the room. This replaces the previous
 approach of stamping a small cage into the regular game world.
 
 ## Courses: several rooms in one map
+
+**Delete saved room** removes the selected named room from the library and from
+every course that uses it. If that leaves a saved course slot empty, the slot is
+cleared. **Delete course slot** clears the selected saved course and keeps its
+rooms in the library. Click **Confirm delete** to complete either action.
 
 A course is an ordered list of saved rooms, up to 12. **Play course** places every
 room in the world in a row, 512 pixels apart: room 1 sits where the editor canvas is,

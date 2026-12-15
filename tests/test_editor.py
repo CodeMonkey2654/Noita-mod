@@ -29,6 +29,11 @@ def game(lua):
         function dofile_once() end
         function ModSettingGet(key) return settings[key] end
         function ModSettingSet(key, value) settings[key] = value end
+        function ModSettingRemove(key)
+            local existed = settings[key] ~= nil
+            settings[key] = nil
+            return existed
+        end
         local function sorted_keys()
             local keys = {}
             for key in pairs(settings) do table.insert(keys, key) end
@@ -373,6 +378,85 @@ def test_save_for_courses_stores_the_blueprint_and_refuses_unplayable_rooms(game
     ''')
     assert editor_message(game).startswith("Not saved:")
     assert game.eval('settings["noita_rl.room_lesson_01"]') == saved  # the earlier version is kept
+
+
+def test_delete_room_updates_saved_courses_and_preserves_other_blueprints(game):
+    game.execute('''
+        local room = EditorModel.encode(EditorModel.new())
+        settings["noita_rl.room_my_room"] = room
+        settings["noita_rl.room_other"] = room
+        settings["noita_rl.editor_slot_1"] = room
+        settings["noita_rl.course"] = "my_room,other,my_room"
+        settings["noita_rl.course_slot_1"] = "my_room,other,my_room"
+        settings["noita_rl.course_slot_2"] = "my_room,my_room"
+        boot()
+        buttons[69] = true; noita_editor_update()
+        assert(settings["noita_rl.room_my_room"] == room)
+        buttons[69] = true; noita_editor_update()
+        assert(not settings["noita_rl.room_my_room"])
+        assert(settings["noita_rl.course"] == "other")
+        assert(settings["noita_rl.course_slot_1"] == "other")
+        assert(not settings["noita_rl.course_slot_2"])
+        assert(settings["noita_rl.room_other"] == room)
+        assert(settings["noita_rl.editor_slot_1"] == room)
+
+        buttons[70] = true; noita_editor_update()
+        assert(settings["noita_rl.course_slot_1"] == "other")
+        buttons[70] = true; noita_editor_update()
+        assert(not settings["noita_rl.course_slot_1"])
+        assert(settings["noita_rl.course"] == "other")
+        assert(settings["noita_rl.room_other"] == room)
+
+        buttons[71] = true; noita_editor_update()
+        assert(settings["noita_rl.editor_slot_1"] == room)
+        buttons[71] = true; noita_editor_update()
+        assert(not settings["noita_rl.editor_slot_1"])
+    ''')
+
+
+def test_sync_button_queues_latest_blueprints(game, tmp_path, monkeypatch):
+    import json
+    import time
+
+    from noita_rl.cli import main
+    from noita_rl.envs import course_rooms
+    from noita_rl.modsettings import write_mod_settings as write_settings
+
+    game.execute('''
+        boot(); buttons[8] = true; noita_editor_update()
+        local other = EditorModel.new()
+        other.name = "other"
+        settings["noita_rl.room_other"] = EditorModel.encode(other)
+        settings["noita_rl.course_slot_1"] = "other,my_room,other"
+    ''')
+    save = tmp_path / "mod_settings.bin"
+    output = tmp_path / "rooms"
+    write_settings(save, dict(game.globals().settings.items()))
+    target = output / "room-my_room.json"
+    course = tmp_path / "courses" / "slot-1.json"
+    polls = 0
+
+    def next_poll(_):
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            assert not target.exists()
+            assert not course.exists()
+            game.execute("buttons[72] = true; noita_editor_update()")
+            write_settings(save, dict(game.globals().settings.items()))
+        else:
+            assert json.loads(target.read_text())["rooms"] == [game.globals().settings["noita_rl.room_my_room"]]
+            assert (output / "editor/draft.json").exists()
+            assert json.loads(course.read_text())["room_order"] == ["other", "my_room", "other"]
+            settings = game.globals().settings
+            assert course_rooms(str(course)) == [settings["noita_rl.room_other"],
+                                                settings["noita_rl.room_my_room"],
+                                                settings["noita_rl.room_other"]]
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(time, "sleep", next_poll)
+    assert main(["sync-rooms", "--on-request", "--settings", str(save), "--out", str(output)]) == 0
+    assert polls == 2
 
 
 def test_fastlz_level_2_streams_decode():

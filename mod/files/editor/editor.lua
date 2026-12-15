@@ -11,6 +11,8 @@ local COURSE_KEY = "noita_rl.course"
 -- picks the slot that Human mode starts.
 local COURSE_SLOT_PREFIX = "noita_rl.course_slot_"
 local PLAY_COURSE_KEY = "noita_rl.play_course"
+local BLUEPRINT_SLOT_PREFIX = "noita_rl.editor_slot_"
+local SYNC_REQUEST_KEY = "noita_rl.editor_sync_request"
 local function chosen_slot()
     local slot = tonumber(ModSettingGet(PLAY_COURSE_KEY))
     if slot and slot >= 1 and slot <= M.course_slots then return math.floor(slot) end
@@ -281,6 +283,30 @@ local function save_course()
     ModSettingSet(COURSE_KEY, M.course_text(E.course))
 end
 
+local function remove_room_from_course(ids, room_id)
+    local remaining = {}
+    for _, id in ipairs(ids) do
+        if id ~= room_id then table.insert(remaining, id) end
+    end
+    return remaining
+end
+
+local function delete_room_from_courses(room_id)
+    E.course = remove_room_from_course(E.course, room_id)
+    save_course()
+    for slot = 1, M.course_slots do
+        local key = COURSE_SLOT_PREFIX .. slot
+        local ids = M.parse_course(ModSettingGet(key))
+        local remaining = remove_room_from_course(ids, room_id)
+        if #remaining == 0 and #ids > 0 then
+            ModSettingRemove(key)
+        elseif #remaining < #ids then
+            ModSettingSet(key, M.course_text(remaining))
+        end
+    end
+    refresh_library()
+end
+
 -- Score the current room exactly as an agent episode would be scored.
 local function room_result()
     local run = E.run
@@ -419,13 +445,35 @@ local function tool_button(gui, id, y, tool, label)
     if GuiButton(gui, id, 6, y, (E.tool == tool and "> " or "") .. label) then E.tool = tool end
 end
 
+local function delete_button(gui, id, x, y, key, label, description)
+    local value = ModSettingGet(key)
+    if not value then return false end
+    local now = GameGetFrameNum()
+    local pending = E.pending_delete
+    local confirming = pending and pending.key == key and pending.value == value and now < pending.expires
+    if not GuiButton(gui, id, x, y, confirming and "Confirm delete" or label) then return false end
+    if confirming then
+        E.pending_delete = nil
+        return ModSettingRemove(key)
+    end
+    E.pending_delete = {key = key, value = value, expires = now + 300}
+    E.message = description
+    return false
+end
+
 local function draw_course(gui, y)
     local picked = E.library[E.pick]
     text(gui, 6, y, "COURSE  (" .. #E.course .. "/" .. M.max_course .. "):  " ..
         (#E.course > 0 and table.concat(E.course, "  >  ") or "empty"))
     text(gui, 6, y + 12, "Saved room: " .. (picked or "none yet - use Save for courses"))
-    if GuiButton(gui, 60, 150, y + 12, "<") and #E.library > 0 then E.pick = (E.pick - 2) % #E.library + 1 end
-    if GuiButton(gui, 61, 162, y + 12, ">") and #E.library > 0 then E.pick = E.pick % #E.library + 1 end
+    if GuiButton(gui, 60, 150, y + 12, "<") and #E.library > 0 then
+        E.pick = (E.pick - 2) % #E.library + 1
+        E.pending_delete = nil
+    end
+    if GuiButton(gui, 61, 162, y + 12, ">") and #E.library > 0 then
+        E.pick = E.pick % #E.library + 1
+        E.pending_delete = nil
+    end
     if GuiButton(gui, 62, 180, y + 12, "Add to course") and picked then
         if #E.course >= M.max_course then E.message = "A course holds at most " .. M.max_course .. " rooms."
         else table.insert(E.course, picked); save_course(); E.message = "Added " .. picked .. " to the course." end
@@ -438,13 +486,35 @@ local function draw_course(gui, y)
     end
     if GuiButton(gui, 64, 350, y + 12, "Play course") then play_course() end
     -- Saved courses: Human mode and (later) the RL agent play the slot chosen in Mod settings.
-    local saved = M.parse_course(ModSettingGet(COURSE_SLOT_PREFIX .. E.course_slot))
     if GuiButton(gui, 66, 6, y + 24, "Course slot " .. E.course_slot) then
         E.course_slot = E.course_slot % M.course_slots + 1
+        E.pending_delete = nil
     end
     if GuiButton(gui, 67, 80, y + 24, "Save course") then save_course_slot() end
     if GuiButton(gui, 68, 140, y + 24, "Load course") then load_course_slot() end
+    local saved = M.parse_course(ModSettingGet(COURSE_SLOT_PREFIX .. E.course_slot))
     text(gui, 200, y + 24, #saved > 0 and ("Slot holds: " .. table.concat(saved, " > ")) or "Slot is empty")
+
+    picked = E.library[E.pick]
+    if picked and delete_button(gui, 69, 6, y + 36, ROOM_PREFIX .. picked, "Delete saved room",
+        "Delete " .. picked .. " from the library and all courses? Click Confirm delete.") then
+        delete_room_from_courses(picked)
+        E.message = "Deleted " .. picked .. " from the library and all courses."
+    end
+    if #saved > 0 and delete_button(gui, 70, 108, y + 36, COURSE_SLOT_PREFIX .. E.course_slot,
+        "Delete course slot", "Delete course slot " .. E.course_slot .. "? Click Confirm delete.") then
+        E.message = "Deleted course slot " .. E.course_slot .. "."
+    end
+    if delete_button(gui, 71, 215, y + 36, BLUEPRINT_SLOT_PREFIX .. E.slot,
+        "Delete blueprint slot", "Delete blueprint slot " .. E.slot .. "? Click Confirm delete.") then
+        E.message = "Deleted blueprint slot " .. E.slot .. "."
+    end
+    if GuiButton(gui, 72, 326, y + 36, "Sync rooms to repo") then
+        persist()
+        local request = tonumber(ModSettingGet(SYNC_REQUEST_KEY)) or 0
+        ModSettingSet(SYNC_REQUEST_KEY, tostring(request + 1))
+        E.message = "Sync requested. Run noita-rl sync-rooms --on-request in the repo."
+    end
 end
 
 local function draw_human_error(gui)
@@ -584,13 +654,16 @@ local function draw_editor(gui)
     if GuiButton(gui, 4, 136, 18, "New room") then
         checkpoint(); E.room = M.new(); persist(); E.message = "New room. Undo restores the previous design."
     end
-    if GuiButton(gui, 5, 200, 18, "Slot " .. E.slot) then E.slot = E.slot % 3 + 1 end
+    if GuiButton(gui, 5, 200, 18, "Slot " .. E.slot) then
+        E.slot = E.slot % 3 + 1
+        E.pending_delete = nil
+    end
     if GuiButton(gui, 6, 245, 18, "Save") then
-        ModSettingSet("noita_rl.editor_slot_" .. E.slot, M.encode(E.room))
+        ModSettingSet(BLUEPRINT_SLOT_PREFIX .. E.slot, M.encode(E.room))
         E.message = "Saved blueprint in slot " .. E.slot
     end
     if GuiButton(gui, 7, 282, 18, "Load") then
-        local room = M.decode(ModSettingGet("noita_rl.editor_slot_" .. E.slot))
+        local room = M.decode(ModSettingGet(BLUEPRINT_SLOT_PREFIX .. E.slot))
         if room then
             checkpoint(); E.room = room; persist(); E.message = "Loaded slot " .. E.slot .. ". Undo restores previous design."
         else E.message = "Slot " .. E.slot .. " is empty or invalid." end
@@ -659,7 +732,7 @@ local function draw_editor(gui)
     end
     draw_name(gui, 270, 218)
     draw_course(gui, 232)
-    text(gui, 6, 272, E.message)
+    text(gui, 6, 284, E.message)
     trace("draw_done")
 end
 
