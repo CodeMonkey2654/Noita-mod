@@ -93,20 +93,19 @@ def cmd_export_course(args: argparse.Namespace) -> int:
     import json
 
     from noita_rl.modsettings import default_mod_settings_path, read_mod_settings
+    from noita_rl.room_sync import course_blueprints, course_room_ids
 
     path = Path(args.settings) if args.settings else default_mod_settings_path()
     settings = read_mod_settings(path)
-    ids = [i for i in str(settings.get(f"noita_rl.course_slot_{args.slot}") or "").split(",") if i]
+    ids = course_room_ids(settings, args.slot)
     if not ids:
         print(f"Course slot {args.slot} is empty in {path}")
         return 1
-    rooms = []
-    for room_id in ids:
-        blueprint = settings.get(f"noita_rl.room_{room_id}")
-        if not isinstance(blueprint, str):
-            print(f"Room {room_id} is missing: open it in the editor and click Save for courses")
-            return 1
-        rooms.append(blueprint)
+    try:
+        rooms = course_blueprints(settings, ids)
+    except ValueError as error:
+        print(error)
+        return 1
     text = json.dumps({"rooms": rooms}, indent=2) + "\n"
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
@@ -114,6 +113,51 @@ def cmd_export_course(args: argparse.Namespace) -> int:
     else:
         print(text, end="")
     return 0
+
+
+def cmd_sync_rooms(args: argparse.Namespace) -> int:
+    import struct
+    import time
+
+    from noita_rl.modsettings import default_mod_settings_path, read_mod_settings
+    from noita_rl.room_sync import SYNC_REQUEST_KEY, sync_courses, sync_rooms
+
+    source = Path(args.settings) if args.settings else default_mod_settings_path()
+    output = Path(args.out)
+    course_output = Path(args.courses_out) if args.courses_out else output.parent / "courses"
+    previous_error = None
+    last_request = None
+    continuous = args.watch or args.on_request
+    if continuous:
+        event = "in-game sync requests" if args.on_request else "room saves"
+        print(f"Watching {source} for {event}. Press Ctrl+C to stop.", flush=True)
+    try:
+        while True:
+            try:
+                settings = read_mod_settings(source)
+                request = settings.get(SYNC_REQUEST_KEY)
+                if not args.on_request or (request is not None and request != last_request):
+                    for path in sync_rooms(settings, output):
+                        print(f"Saved {path}", flush=True)
+                    for path in sync_courses(settings, course_output):
+                        print(f"Saved {path}", flush=True)
+                    if args.on_request:
+                        print(f"Synced rooms to {output} and courses to {course_output}", flush=True)
+                    last_request = request
+            except (OSError, ValueError, IndexError, struct.error) as error:
+                message = f"Could not sync all rooms and courses from {source}: {error}"
+                if message != previous_error:
+                    print(message, file=sys.stderr, flush=True)
+                previous_error = message
+                if not continuous:
+                    return 1
+            else:
+                previous_error = None
+                if not continuous:
+                    return 0
+            time.sleep(1)
+    except KeyboardInterrupt:
+        return 0
 
 
 def cmd_headless(args: argparse.Namespace) -> int:
@@ -371,6 +415,15 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--out", help="Output file (default: print)")
     export.add_argument("--settings", help="Path to mod_settings.bin (default: save00 in LocalLow)")
     export.set_defaults(func=cmd_export_course)
+
+    sync = sub.add_parser("sync-rooms", help="Copy editor rooms and saved courses into JSON files")
+    sync.add_argument("--out", default="rooms", help="Output directory (default: ./rooms)")
+    sync.add_argument("--courses-out", help="Course output directory (default: courses next to the room directory)")
+    sync.add_argument("--settings", help="Path to mod_settings.bin (default: save00 in LocalLow)")
+    sync_mode = sync.add_mutually_exclusive_group()
+    sync_mode.add_argument("--watch", action="store_true", help="Keep syncing while Noita is open")
+    sync_mode.add_argument("--on-request", action="store_true", help="Wait for the in-game Sync rooms to repo button")
+    sync.set_defaults(func=cmd_sync_rooms)
 
     headless = sub.add_parser("headless", help="Linux: run one headless Noita instance (debugging)")
     headless.add_argument("--game-dir", required=True, help="Noita install directory")
