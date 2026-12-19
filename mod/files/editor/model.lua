@@ -230,7 +230,9 @@ end
 
 M.rewards = {
     reach_goal = {per_step = -0.001, pickup_gold = 0.0, enemy_kill = 0.0, damage_taken = -0.2, goal_reached = 5.0},
-    kill_all = {per_step = -0.001, pickup_gold = 0.0, enemy_kill = 1.0, damage_taken = -0.2, goal_reached = 3.0},
+    kill_all = {per_step = -0.001, pickup_gold = 0.01, enemy_kill = 1.0, goal_reached = 3.0,
+        damage_dealt = 1.0, damage_taken = -2.0, aim = 0.001, aim_cap = 0.25,
+        died = -3.0, timeout = -1.0, left_room = -3.0},
     collect_gold = {per_step = -0.001, pickup_gold = 0.02, enemy_kill = 0.0, damage_taken = -0.2, goal_reached = 3.0},
     survive = {per_step = 0.001, pickup_gold = 0.0, enemy_kill = 0.0, damage_taken = -0.5, goal_reached = 1.0},
 }

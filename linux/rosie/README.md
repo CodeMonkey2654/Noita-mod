@@ -119,6 +119,34 @@ scp course.json dh-mgmt1.hpc.msoe.edu:noita/Noita-mod/
 EXTRA='--set env_params.course="course.json"' sbatch linux/rosie/train.sbatch
 ```
 
+### Fighting curriculum
+
+The fighting configuration uses `courses/slot-1.json` (11 rooms with progressively
+more zombies), 54 actions, and combat rewards. Sync the updated repo, including the
+course JSON and `configs/ppo_fighting.toml`, to Rosie before submitting.
+
+Run a short two-environment smoke test first and inspect the episode log for successful
+game startup and combat feedback:
+
+```bash
+CONFIG=configs/ppo_fighting.toml NUM_ENVS=2 STEPS=2000 sbatch linux/rosie/train.sbatch
+```
+
+Then start the full PPO experiment (14 environments, 1 million agent steps,
+checkpoints every 25,000 steps):
+
+```bash
+CONFIG=configs/ppo_fighting.toml sbatch linux/rosie/train.sbatch
+```
+
+Inspect `runs/<run>/episodes.csv` by room for success rate, completion time, damage
+dealt, kills, health remaining and gold. Resume a combat checkpoint with the same
+configuration:
+
+```bash
+CONFIG=configs/ppo_fighting.toml EXTRA='--resume runs/<run>' sbatch linux/rosie/train.sbatch
+```
+
 ### Resuming and results
 
 ```bash

@@ -12,14 +12,22 @@ from noita_rl.channel import NO_COMMAND, FileChannel, button_mask
 from noita_rl.settings import Settings
 from noita_rl.telemetry.agent_packet import (
     BUTTONS,
+    COMBAT_SENSOR_VECTOR_SIZE,
     SENSOR_VECTOR_SIZE,
     AgentPacket,
+    Objective,
     Reason,
     decode_agent_strip,
     sensor_vector,
 )
 
 MOVEMENT_ACTIONS = ((), ("left",), ("right",), ("jump",), ("left", "jump"), ("right", "jump"))
+_AIM_DIRECTIONS = (("aim_left",), ("aim_right",), ("aim_up",), ("aim_down",),
+                   ("aim_left", "aim_up"), ("aim_right", "aim_up"),
+                   ("aim_left", "aim_down"), ("aim_right", "aim_down"))
+COMBAT_ACTIONS = MOVEMENT_ACTIONS + tuple(
+    movement + ("fire",) + aim for movement in MOVEMENT_ACTIONS for aim in _AIM_DIRECTIONS
+)
 
 
 class NoitaRLEnv(gym.Env):
@@ -47,7 +55,8 @@ class NoitaRLEnv(gym.Env):
         room: int = 1,
         settings: Settings | None = None,
         auto_launch: bool = False,
-        action_buttons: Sequence[Sequence[str]] = MOVEMENT_ACTIONS,
+        action_buttons: Sequence[Sequence[str]] | None = None,
+        action_set: str = "movement",
     ) -> None:
         super().__init__()
         self.settings = settings or Settings()
@@ -58,12 +67,18 @@ class NoitaRLEnv(gym.Env):
             raise ValueError("step_timeout_s and frame_wait_s must be positive")
         self.room = room
         self.completed_courses = 0
+        if action_set not in ("movement", "combat"):
+            raise ValueError(f"Unknown action_set {action_set!r}: use 'movement' or 'combat'")
+        self.combat = action_set == "combat"
+        if action_buttons is None:
+            action_buttons = COMBAT_ACTIONS if self.combat else MOVEMENT_ACTIONS
         self.action_buttons = tuple(frozenset(buttons) for buttons in action_buttons)
         if not self.action_buttons or any(buttons - set(BUTTONS) for buttons in self.action_buttons):
             raise ValueError(f"Supply at least one action, using buttons from {BUTTONS}")
         self.action_space = gym.spaces.Discrete(len(self.action_buttons))
         self.observation_space = gym.spaces.Box(
-            -np.inf, np.inf, shape=(SENSOR_VECTOR_SIZE,), dtype=np.float32,
+            -np.inf, np.inf, shape=(COMBAT_SENSOR_VECTOR_SIZE if self.combat else SENSOR_VECTOR_SIZE,),
+            dtype=np.float32,
         )
         self._auto_launch = auto_launch
         self._process = None
@@ -132,10 +147,15 @@ class NoitaRLEnv(gym.Env):
             "episode_return": packet.episode_return, "elapsed_frames": elapsed_frames,
             "is_success": packet.terminal and packet.reason == Reason.SUCCESS,
             "reason": packet.reason.name.lower(), "telemetry": packet,
+            "hp_remaining": packet.hp, "gold": packet.gold,
+            "damage_dealt": packet.damage_dealt, "enemies_killed": packet.kills,
             "room_count": packet.room_count, "completed_courses": self.completed_courses,
             "course_complete": packet.terminal and packet.reason == Reason.SUCCESS
             and packet.room_index == packet.room_count,
         }
+
+    def _observe(self, packet: AgentPacket) -> np.ndarray:
+        return sensor_vector(packet, combat=self.combat)
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
         super().reset(seed=seed)
@@ -156,7 +176,7 @@ class NoitaRLEnv(gym.Env):
             self._packet = packet
             self.room = room
             self._needs_reset = False
-            return sensor_vector(packet), self._info(packet)
+            return self._observe(packet), self._info(packet)
         except Exception:
             if self._input is not None:
                 self._input.release_all()
@@ -194,7 +214,8 @@ class NoitaRLEnv(gym.Env):
     def _transition(self, previous: AgentPacket, packet: AgentPacket):
         """The Gym step result between two packets of the same episode."""
         reward = float(packet.episode_return - previous.episode_return)
-        truncated = bool(packet.terminal and packet.reason == Reason.TIMEOUT)
+        # A timed combat room has an explicit failure reward and finite horizon.
+        truncated = bool(packet.terminal and packet.reason == Reason.TIMEOUT and packet.objective != Objective.KILL_ALL)
         terminated = bool(packet.terminal and not truncated)
         self._packet = packet
         self._needs_reset = packet.terminal
@@ -207,7 +228,7 @@ class NoitaRLEnv(gym.Env):
         else:
             self.room = packet.room_index
         return (
-            sensor_vector(packet), reward, terminated, truncated,
+            self._observe(packet), reward, terminated, truncated,
             self._info(packet, packet.frame - previous.frame),
         )
 
@@ -234,11 +255,12 @@ class HeadlessNoitaEnv(NoitaRLEnv):
     realtime = False
 
     def __init__(self, *, game_dir: str | Path, workdir: str | Path, rooms: Sequence[str] = ("flat", "step"),
-                 room: int = 1, action_repeat: int = 4, action_buttons: Sequence[Sequence[str]] = MOVEMENT_ACTIONS,
+                 room: int = 1, action_repeat: int = 4, action_buttons: Sequence[Sequence[str]] | None = None,
+                 action_set: str = "movement",
                  render_threads: int = 2, overlay: bool = False, step_timeout_s: float = 60.0,
                  launch_timeout_s: float = 180.0, max_restarts: int = 20, instance=None) -> None:
         super().__init__(room=room, settings=Settings(action_repeat=action_repeat),
-                         action_buttons=action_buttons)
+                         action_buttons=action_buttons, action_set=action_set)
         if not rooms:
             raise ValueError("rooms: give at least one course room")
         if instance is None:
@@ -309,14 +331,14 @@ class HeadlessNoitaEnv(NoitaRLEnv):
                 self._connect(restart=True)
                 continue
             self._packet, self.room, self._needs_reset = packet, room, False
-            return sensor_vector(packet), self._info(packet)
+            return self._observe(packet), self._info(packet)
         raise RuntimeError(f"Could not reset Noita in {self.instance.workdir}")
 
     def _cut_short(self, previous: AgentPacket, reason: str):
         self._needs_reset = True
         info = self._info(previous)
         info.update(reason=reason, is_success=False, course_complete=False)
-        return sensor_vector(previous), 0.0, False, True, info
+        return self._observe(previous), 0.0, False, True, info
 
     def step(self, action: int):
         if self._needs_reset:

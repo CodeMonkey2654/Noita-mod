@@ -192,7 +192,8 @@ whole training session: rooms are reset in game, not by restarting Noita.
   - steps and limit, this frame's reward and the episode return
   - position in the room, velocity, on-ground flag, HP, gold, wand mana
   - goal offset, distance and in-goal flag
-  - the nearest 8 enemies (offset, HP) and 4 gold pickups
+  - the nearest 12 enemies (offset, HP) and 8 gold pickups, including enemy drops
+  - cumulative enemy health depleted and enemies killed
   - 16 raycasts for terrain distance, plus 16 that also stop at liquids
 - **Rewards** use the objective's defaults (`EditorModel.rewards`):
   a per-step cost, damage, gold, kills, and a bonus on success.
@@ -248,10 +249,14 @@ attempt retries the current room. `reset(options={"room": 2})` explicitly jumps 
 then continues course progression from there. Observations are the
 normalised sensor vector from `agent_packet.py`. The six default actions are idle, left,
 right, levitate, left + levitate, and right + levitate. Pass `action_buttons` to define
-additional button combinations for later lessons.
+additional button combinations, or select `action_set = "combat"` in an experiment's
+`[env_params]` table for 54 movement and aimed-fire actions. Combat observations include
+12 enemies with their HP and 8 gold pickups. The default movement observations retain
+their original dimensions for existing policies.
 
 Rewards are differences in cumulative episode return so skipped screenshots do not lose
-rewards. Success, death and leaving the room terminate an episode; timeout truncates it.
+rewards. Success, death and leaving the room terminate an episode. A combat timeout is a
+terminal failure with a penalty. Other objectives retain timeout truncation.
 `info` includes the terminal reason, success flag, room, episode, and elapsed game frames.
 Actions target `Settings.action_repeat` game frames (default 4); actual intervals vary
 because Noita continues running during Python computation. Keys are released after each
@@ -344,8 +349,7 @@ straight-line distance to the nearest point of the goal rectangle (zero inside).
 Moving 10 pixels closer earns +0.1; moving 10 pixels away costs -0.1. Standing still
 earns no progress reward, and a round trip cancels its progress rewards before PPO
 discounting. This is a local distance hint, not pathfinding around obstacles, and
-does not guarantee the same optimal policy as the original rewards. Other objectives
-are unchanged. There is no separate timeout penalty.
+does not guarantee the same optimal policy as the original rewards.
 The distance baseline resets on each room attempt, so respawns and room teleports
 earn no progress bonus. `EditorModel.goal_progress_scale` in `model.lua` controls
 the strength (0 disables it). Existing checkpoints remain compatible, but returns
@@ -353,6 +357,35 @@ from before and after this change are not directly comparable. Close Noita, run
 `uv run noita-rl install-mod`, and restart in RL agent mode to apply mod changes;
 saved rooms and courses don't need to be saved again. Reward defaults live in
 `mod/files/editor/model.lua`.
+
+### Fighting curriculum (PPO)
+
+`configs/ppo_fighting.toml` trains the 1–11 zombie course in `courses/slot-1.json`.
+Each attempt has a fresh Bolt staff and 100 HP (4 internal HP units), with 30 seconds
+to kill all enemies. The combat reward weights are in `EditorModel.rewards.kill_all`.
+
+| Event | Reward |
+|---|---:|
+| Enemy health depleted | +1 per full enemy HP bar, proportional to damage |
+| Enemy killed | +1 |
+| All enemies killed | +3 |
+| Aim and fire at a visible enemy | +0.001 per frame, capped at +0.25 per attempt |
+| Gold picked up | +0.01 per gold |
+| Player HP lost | -2 per full player HP bar, proportional to damage |
+| Death or leaving the room | -3 |
+| Timeout | -1 |
+| Elapsed active frame | -0.001 |
+
+The aim bonus requires line of sight and alignment within 22.5 degrees. Enemy health
+credit tracks each enemy's lowest HP across the attempt, preventing duplicate credit
+after healing. Movement has zero direct reward in combat. Killing the last enemy ends
+the room, so earlier drops can be collected during combat. Training and evaluation CSVs
+record health remaining, gold, enemy HP depleted (in full enemy HP equivalents), kills,
+room, success, return and game time.
+
+For Rosie, see [the cluster instructions](linux/rosie/README.md#fighting-curriculum).
+Use a new combat policy because its observation and action spaces differ from the
+movement policy's spaces. The updated Lua mod and Python code must be deployed together.
 
 ### Watching or evaluating a saved agent
 

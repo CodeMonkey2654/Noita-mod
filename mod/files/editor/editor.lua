@@ -108,7 +108,7 @@ end
 
 local function clear_entities_near(ox, oy)
     -- Include projectiles and dropped loot, but never the player or their inventory.
-    for _, tag in ipairs({"enemy", "projectile", "item_pickup"}) do
+    for _, tag in ipairs({"enemy", "projectile", "item_pickup", "gold_nugget"}) do
         for _, entity in ipairs(EntityGetInRadiusWithTag(ox + 128, oy + 80, 256, tag) or {}) do
             if EntityGetRootEntity(entity) ~= E.player then EntityKill(entity) end
         end
@@ -165,7 +165,8 @@ local function start_room()
     build_room(room, ox, oy)
     noita_rl_apply_loadout(E.player, {player = {
         hp = 4, gold = 0,
-        inventory = {{entity = "data/entities/items/wand_level_01.xml", spells = {"LIGHT_BULLET"}}},
+        -- The vanilla Bolt staff already contains two Spark Bolts and has fixed stats.
+        inventory = {{entity = "data/entities/items/starting_wand.xml"}},
     }})
     local wallet = component("WalletComponent")
     if wallet then ComponentSetValue2(wallet, "money", 0) end
@@ -182,6 +183,17 @@ local function start_room()
     -- Reward bookkeeping for agent episodes (EditorModel.rewards for the room's objective).
     run.last_hp = 4 -- heal() below restores 4 HP
     run.last_gold, run.kills, run.episode_return = 0, 0, 0
+    run.damage_dealt, run.aim_reward = 0, 0
+    E.buttons, E.aim_x, E.aim_y = 0, 0, 0
+    if E.agent and M.objectives[room.objective].id == "kill_all" then
+        for _, spawned in ipairs(E.spawned) do
+            if M.entities[spawned.kind].enemy then
+                local hp, max_hp = NoitaAgent.entity_hp(spawned.entity)
+                spawned.max_hp = math.max(hp, max_hp, 0.0001)
+                spawned.lowest_hp = math.max(0, hp)
+            end
+        end
+    end
     local x, y = EntityGetTransform(E.player)
     run.last_goal_distance = M.goal_distance(room, ox, oy, x, y)
     -- Keep controls disabled until the GUI mouse click has been released.
@@ -532,11 +544,51 @@ local function held_names(mask)
     return #names > 0 and table.concat(names, "+") or "none"
 end
 
+-- Combat shaping uses each enemy's lowest health so healing cannot generate repeat credit.
+local function combat_reward(run, rewards, reason)
+    local reward, aligned = 0, false
+    local px, py = EntityGetTransform(E.player)
+    py = py - 4
+    local firing = math.floor((E.buttons or 0) / 2 ^ 5) % 2 == 1
+    for _, spawned in ipairs(E.spawned) do
+        if spawned.max_hp then
+            local alive = EntityGetIsAlive(spawned.entity)
+            local hp = alive and NoitaAgent.entity_hp(spawned.entity) or 0
+            hp = math.max(0, hp)
+            local dealt = math.max(0, spawned.lowest_hp - hp) / spawned.max_hp
+            spawned.lowest_hp = math.min(spawned.lowest_hp, hp)
+            run.damage_dealt = run.damage_dealt + dealt
+            reward = reward + rewards.damage_dealt * dealt
+            if alive and firing and not aligned and run.aim_reward < rewards.aim_cap then
+                local ex, ey = EntityGetTransform(spawned.entity)
+                ey = ey - 4
+                local dx, dy = ex - px, ey - py
+                local distance = math.sqrt(dx * dx + dy * dy)
+                local dot = dx * (E.aim_x or 0) + dy * (E.aim_y or 0)
+                -- Eight aim directions: allow half a direction's angular width.
+                if distance > 0 and dot >= distance * math.cos(math.pi / 8) then
+                    aligned = not RaytraceSurfaces(px, py, ex, ey)
+                end
+            end
+        end
+    end
+    if aligned then
+        local bonus = math.min(rewards.aim, rewards.aim_cap - run.aim_reward)
+        run.aim_reward = run.aim_reward + bonus
+        reward = reward + bonus
+    end
+    if reason == NoitaAgent.REASON.died then reward = reward + rewards.died
+    elseif reason == NoitaAgent.REASON.timeout then reward = reward + rewards.timeout
+    elseif reason == NoitaAgent.REASON.left_room then reward = reward + rewards.left_room end
+    return reward
+end
+
 -- This frame's reward, from the room's objective rewards (EditorModel.rewards).
-local function agent_reward(run, room, success)
-    local rewards = M.rewards[M.objectives[room.objective].id]
+local function agent_reward(run, room, success, reason)
+    local objective = M.objectives[room.objective].id
+    local rewards = M.rewards[objective]
     local reward = rewards.per_step
-    if M.objectives[room.objective].id == "reach_goal" then
+    if objective == "reach_goal" then
         local ox, oy = M.room_origin(run.index)
         local x, y = EntityGetTransform(E.player)
         local distance = M.goal_distance(room, ox, oy, x, y)
@@ -547,7 +599,14 @@ local function agent_reward(run, room, success)
     end
     local damage = component("DamageModelComponent")
     local hp = damage and ComponentGetValue2(damage, "hp") or 0
-    if hp < run.last_hp - 0.0001 then reward = reward + rewards.damage_taken end
+    if hp < run.last_hp - 0.0001 then
+        if objective == "kill_all" then
+            local max_hp = math.max((damage and ComponentGetValue2(damage, "max_hp")) or 4, 0.0001)
+            reward = reward + rewards.damage_taken * (math.max(0, run.last_hp) - math.max(0, hp)) / max_hp
+        else
+            reward = reward + rewards.damage_taken
+        end
+    end
     run.last_hp = hp
     local wallet = component("WalletComponent")
     local gold = wallet and ComponentGetValue2(wallet, "money") or 0
@@ -561,6 +620,7 @@ local function agent_reward(run, room, success)
     local kills = enemies - alive_now
     if kills > run.kills then reward = reward + rewards.enemy_kill * (kills - run.kills) end
     run.kills = kills
+    if objective == "kill_all" then reward = reward + combat_reward(run, rewards, reason) end
     if success then reward = reward + rewards.goal_reached end
     return reward
 end
@@ -586,7 +646,7 @@ local function update_agent(gui)
     local reward = 0
     if not run.done then
         local success, _, reason = room_result()
-        reward = agent_reward(run, room, success == true)
+        reward = agent_reward(run, room, success == true, reason)
         run.episode_return = run.episode_return + reward
         if success ~= nil then run.done = {reason = reason, frame = now, steps = now - E.play_frame} end
     elseif now - run.done.frame >= A.HOLD_FRAMES then
@@ -605,6 +665,7 @@ local function update_agent(gui)
     s.steps = run.done and run.done.steps or (now - E.play_frame)
     s.max_steps = M.max_steps(room)
     s.reward, s.episode_return, s.overlay = reward, run.episode_return, E.overlay
+    s.damage_dealt, s.kills = run.damage_dealt, run.kills
     s.buttons, s.aim_x, s.aim_y = E.buttons or 0, E.aim_x or 0, E.aim_y or 0
     local bytes = A.pack(s)
     local top = A.draw_strip(gui, bytes)

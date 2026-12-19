@@ -9,14 +9,14 @@ NoitaAgent = {}
 local A = NoitaAgent
 local bit = bit
 
-A.VERSION = 3
+A.VERSION = 4
 A.CELL = 2          -- GUI units per cell (about 4 screen pixels at 1280x720)
 A.COLS = 96         -- cells per strip row
 A.ORIGIN_X, A.ORIGIN_Y = 1, 1
 A.RAYS = 16
 A.RAY_RANGE = 160   -- world pixels
-A.ENEMY_SLOTS = 8
-A.GOLD_SLOTS = 4
+A.ENEMY_SLOTS = 12
+A.GOLD_SLOTS = 8
 A.FLY_LEAD = 20     -- world pixels above the player that levitation aims for
 A.HOLD_FRAMES = 30  -- a finished episode stays on screen this long before it continues
 A.PIXEL = "mods/noita_rl/files/agent/pixel.png"
@@ -128,6 +128,7 @@ function A.pack(s)
     w:u8(A.RAYS)
     for i = 1, A.RAYS do w:u16(s.rays[i] * 10) end
     for i = 1, A.RAYS do w:u16(s.liquid_rays[i] * 10) end
+    w:u32((s.damage_dealt or 0) * 1000); w:u16(s.kills or 0)
     local length = #w.bytes
     w.bytes[4], w.bytes[5] = length % 256, math.floor(length / 256)
     w:u32(A.checksum(w.bytes, length))
@@ -142,7 +143,7 @@ local function first(entity, kind)
     return EntityGetFirstComponentIncludingDisabled(entity, kind)
 end
 
-local function entity_hp(entity)
+function A.entity_hp(entity)
     local damage = first(entity, "DamageModelComponent")
     if damage then return ComponentGetValue2(damage, "hp") or 0, ComponentGetValue2(damage, "max_hp") or 0 end
     return 0, 0
@@ -192,7 +193,7 @@ function A.sense(ctx)
         s.vx, s.vy = s.vx or 0, s.vy or 0
         s.on_ground = ComponentGetValue2(character, "is_on_ground") and true or false
     end
-    s.hp, s.max_hp = entity_hp(player)
+    s.hp, s.max_hp = A.entity_hp(player)
     local wallet = first(player, "WalletComponent")
     s.gold = wallet and ComponentGetValue2(wallet, "money") or 0
     s.mana, s.mana_max = active_wand_mana(player)
@@ -208,7 +209,7 @@ function A.sense(ctx)
         s.goal_dist = math.sqrt(s.goal_dx ^ 2 + s.goal_dy ^ 2)
     end
 
-    local enemies, golds = {}, {}
+    local enemies, golds, seen_gold = {}, {}, {}
     for _, spawned in ipairs(ctx.spawned) do
         if EntityGetIsAlive(spawned.entity) then
             local ex, ey = EntityGetTransform(spawned.entity)
@@ -216,10 +217,21 @@ function A.sense(ctx)
             entry.dist = math.sqrt(entry.dx ^ 2 + entry.dy ^ 2)
             local info = M.entities[spawned.kind]
             if info.enemy then
-                entry.hp = entity_hp(spawned.entity)
+                entry.hp = A.entity_hp(spawned.entity)
                 table.insert(enemies, entry)
             elseif info.gold then
                 table.insert(golds, entry)
+                seen_gold[spawned.entity] = true
+            end
+        end
+    end
+    -- Enemy drops use gold_nugget (not item_pickup) and aren't in the blueprint.
+    for _, entity in ipairs(EntityGetInRadiusWithTag(ctx.ox + 128, ctx.oy + 80, 160, "gold_nugget") or {}) do
+        if not seen_gold[entity] and EntityGetIsAlive(entity) and EntityGetRootEntity(entity) ~= player then
+            local ex, ey = EntityGetTransform(entity)
+            if ex >= ctx.ox and ex < ctx.ox + 256 and ey >= ctx.oy and ey < ctx.oy + 160 then
+                local dx, dy = ex - wx, ey - wy
+                table.insert(golds, {dx = dx, dy = dy, dist = math.sqrt(dx * dx + dy * dy)})
             end
         end
     end

@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 EPISODE_FIELDS = ["episode", "step", "room", "room_count", "reason", "is_success", "return",
-                  "length", "game_seconds", "completed_courses"]
+                  "length", "game_seconds", "completed_courses", "hp_remaining", "gold",
+                  "damage_dealt", "enemies_killed"]
 
 
 class RunLogger:
@@ -48,6 +49,8 @@ class RunLogger:
             "is_success": success, "return": round(float(episode_return), 6), "length": length,
             "game_seconds": round(info.get("steps", 0) / 60, 3),
             "completed_courses": info.get("completed_courses", ""),
+            "hp_remaining": info.get("hp_remaining", ""), "gold": info.get("gold", ""),
+            "damage_dealt": info.get("damage_dealt", ""), "enemies_killed": info.get("enemies_killed", ""),
         }
         self._episodes.writerow(row)
         self._episodes_file.flush()

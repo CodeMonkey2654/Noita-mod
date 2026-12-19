@@ -21,7 +21,7 @@ class FakeCourse(gym.Env):
     fail = False
     finish = True
 
-    def __init__(self, settings=None, room=1):
+    def __init__(self, settings=None, room=1, action_set="movement"):
         self.settings = settings
         self.room = room
         self.resets = 0

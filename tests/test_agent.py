@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from noita_rl.telemetry.agent_packet import (
+    COMBAT_SENSOR_VECTOR_SIZE,
     PACKET_BYTES,
     SENSOR_VECTOR_SIZE,
     Objective,
@@ -73,6 +74,7 @@ def test_lua_packet_round_trips_through_python(agent):
     assert [(g.dx, g.dy) for g in p.golds] == [(5, 6)]
     assert p.rays == [i * 10 for i in range(1, 17)] and p.liquid_rays == [i * 5 for i in range(1, 17)]
     assert sensor_vector(p).shape == (SENSOR_VECTOR_SIZE,)
+    assert sensor_vector(p, combat=True).shape == (COMBAT_SENSOR_VECTOR_SIZE,)
     corrupt = bytearray(data)
     corrupt[20] ^= 1
     with pytest.raises(ValueError, match="checksum"):
@@ -98,6 +100,21 @@ def test_strip_is_found_and_decoded_at_any_scale(agent, pitch, left, top):
     assert packet.frame == 123456 and packet.rays[15] == 160
     again, _ = decode_agent_strip(image, hint)  # the hint skips the search
     assert again.frame == 123456
+
+
+def test_combat_packet_carries_all_eleven_enemies_and_dropped_gold(agent):
+    agent.execute(SAMPLE)
+    agent.execute('''
+        s.enemies, s.golds = {}, {}
+        s.enemies_alive, s.gold_left = 11, 8
+        for i = 1, 11 do s.enemies[i] = {dx = i, dy = 0, hp = 0.5} end
+        for i = 1, 8 do s.golds[i] = {dx = i, dy = 5} end
+        s.damage_dealt, s.kills = 2.5, 2
+    ''')
+    packet = parse_packet(packed(agent))
+    assert len(packet.enemies) == 11 and packet.enemies[-1].dx == 11
+    assert len(packet.golds) == 8 and packet.golds[-1].dx == 8
+    assert (packet.damage_dealt, packet.kills) == (2.5, 2)
 
 
 def test_missing_strip_is_reported(agent):
@@ -251,6 +268,94 @@ def test_goal_distance_uses_rectangle_edges_and_world_origin(lua):  # noqa: F811
     assert distance(512 + 213, 108) == 5
     lua.execute("room.goal = nil")
     assert distance(0, 0) is None
+
+
+def test_combat_rewards_damage_aim_gold_and_terminal_events(game):  # noqa: F811
+    game.execute(BIT)
+    game.execute(AGENT.read_text())
+    game.execute(AGENT_MOCKS)
+    game.execute('''
+        local room = EditorModel.new()
+        room.objective = 2
+        room.objects = {[520] = 2, [540] = 2}
+        settings["noita_rl.room_fighting"] = EditorModel.encode(room)
+        settings["noita_rl.course_slot_1"] = "fighting"
+        settings["noita_rl.mode"] = "agent"
+        enemy_hp, positions, enemies = {}, {}, {}
+        gold_drop, blocked = false, false
+        local load = EntityLoad
+        function EntityLoad(path, x, y)
+            local id = load()
+            positions[id] = {x, y}
+            enemy_hp[id] = 0.5
+            table.insert(enemies, id)
+            return id
+        end
+        function EntityGetTransform(id)
+            if positions[id] then return unpack(positions[id]) end
+            return px, py
+        end
+        local component = EntityGetFirstComponentIncludingDisabled
+        function EntityGetFirstComponentIncludingDisabled(id, kind)
+            if enemy_hp[id] and kind == "DamageModelComponent" then return id end
+            return component(id, kind)
+        end
+        local value = ComponentGetValue2
+        function ComponentGetValue2(comp, key)
+            if enemy_hp[comp] then
+                if key == "hp" then return enemy_hp[comp] end
+                if key == "max_hp" then return 0.5 end
+            end
+            if key == "max_hp" then return 4 end
+            return value(comp, key)
+        end
+        function RaytraceSurfaces() return blocked, px, py end
+        function EntityGetRootEntity(id) return id end
+        function EntityKill(id) killed[id] = true; alive[id] = false end
+        function EntityGetInRadiusWithTag(_, _, _, tag)
+            if gold_drop and tag == "gold_nugget" then return {999} end
+            return {}
+        end
+        function tick()
+            frame = frame + 1
+            noita_editor_pre_update()
+            noita_editor_update()
+        end
+    ''')
+    game.execute((EDITOR / "editor.lua").read_text())
+    game.execute("frame = 100; boot(); tick()")
+    assert strip_packet(game).enemies_alive == 2
+    game.execute("positions[enemies[1]] = {px + 20, py}; positions[enemies[2]] = {px - 20, py}; enemy_hp[enemies[1]] = 0.25; tick()")
+    p = strip_packet(game)
+    assert p.reward == pytest.approx(0.499) and p.damage_dealt == pytest.approx(0.5)
+    game.execute("enemy_hp[enemies[1]] = 0.5; tick(); enemy_hp[enemies[1]] = 0.25; tick()")
+    assert strip_packet(game).reward == pytest.approx(-0.001)  # repeated damage after healing
+    game.execute("held_keys = {[13] = true, [79] = true}; blocked = true; tick()")
+    assert strip_packet(game).reward == pytest.approx(-0.001)
+    game.execute("blocked = false; tick()")
+    assert strip_packet(game).reward == pytest.approx(0)  # aim bonus offsets frame cost
+    game.execute("for i = 1, 250 do tick() end")
+    assert strip_packet(game).reward == pytest.approx(-0.001)  # capped aim credit
+    game.execute("alive[enemies[1]] = false; positions[999] = {px + 4, py}; gold_drop = true; tick()")
+    p = strip_packet(game)
+    assert p.reward == pytest.approx(1.499) and p.damage_dealt == pytest.approx(1) and p.kills == 1
+    assert p.gold_left == 1 and p.golds[0].dx == 4
+    game.execute("money = 10; hp = 3.6; tick()")
+    assert strip_packet(game).reward == pytest.approx(-0.101)  # gold +0.1, damage -0.2, time -0.001
+    game.execute("alive[enemies[2]] = false; tick()")
+    p = strip_packet(game)
+    assert p.terminal and p.reason == Reason.SUCCESS and p.reward == pytest.approx(4.999)
+    assert p.kills == 2 and p.damage_dealt == pytest.approx(2)
+    game.execute("keys_down = {[99] = true}; tick(); keys_down = {}; gold_drop = false")
+    p = strip_packet(game)
+    assert p.kills == 0 and p.damage_dealt == 0 and p.enemies_alive == 2
+    assert p.gold_left == 0 and game.eval("killed[999]")
+    game.execute("hp = 0; tick()")
+    p = strip_packet(game)
+    assert p.reason == Reason.DIED and p.reward == pytest.approx(-5.001)
+    game.execute("keys_down = {[99] = true}; held_keys = {}; tick(); keys_down = {}; frame = frame + 1800; tick()")
+    p = strip_packet(game)
+    assert p.reason == Reason.TIMEOUT and p.reward == pytest.approx(-1.001)
 
 
 def test_window_input_posts_key_messages_to_noita_only():

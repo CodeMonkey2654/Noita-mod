@@ -2,7 +2,7 @@
 
 The mod draws the packet as a grid of solid-colour cells in the top-left corner of the
 game, three bytes per cell (R, G, B), AGENT_COLS cells per row. The first cell is always
-("N", "R", version) = (78, 82, 2), which is how the strip is found in a screenshot without
+("N", "R", version), which is how the strip is found in a screenshot without
 knowing the window border, the GUI scale or the exact cell size in pixels.
 """
 
@@ -14,11 +14,13 @@ from enum import IntEnum
 
 import numpy as np
 
-AGENT_VERSION = 3
+AGENT_VERSION = 4
 AGENT_COLS = 96
 RAYS = 16
-ENEMY_SLOTS = 8
-GOLD_SLOTS = 4
+ENEMY_SLOTS = 12
+GOLD_SLOTS = 8
+MOVEMENT_ENEMY_SLOTS = 8
+MOVEMENT_GOLD_SLOTS = 4
 RAY_RANGE = 160.0
 # Action keys in the mod's bit order (mod/files/agent/agent.lua, A.BUTTONS).
 BUTTONS = ("left", "right", "up", "down", "jump", "fire", "kick", "interact",
@@ -26,7 +28,7 @@ BUTTONS = ("left", "right", "up", "down", "jump", "fire", "kick", "interact",
 LOCATOR = (78, 82, AGENT_VERSION)
 
 _HEAD = "<2sBH" "II" "B" "BBHB" "BB" "II" "ii" "hhhh" "HHI" "B" "Hhh" "HH" "hhH" "BB"
-_BODY = "hhH" * ENEMY_SLOTS + "hh" * GOLD_SLOTS + "B" + "H" * RAYS * 2
+_BODY = "hhH" * ENEMY_SLOTS + "hh" * GOLD_SLOTS + "B" + "H" * RAYS * 2 + "IH"
 
 
 def checksum(payload: bytes) -> int:
@@ -101,10 +103,12 @@ class AgentPacket:
     goal_dist: float
     enemies_alive: int
     gold_left: int
-    enemies: list[Target] = field(default_factory=list)  # nearest first, at most 8
-    golds: list[Target] = field(default_factory=list)  # nearest first, at most 4
+    enemies: list[Target] = field(default_factory=list)  # nearest first
+    golds: list[Target] = field(default_factory=list)  # nearest first
     rays: list[float] = field(default_factory=list)  # distance to terrain, 16 directions
     liquid_rays: list[float] = field(default_factory=list)  # distance to terrain or liquid
+    damage_dealt: float = 0.0  # cumulative enemy HP fractions depleted
+    kills: int = 0
 
 
 def parse_packet(data: bytes) -> AgentPacket:
@@ -138,6 +142,7 @@ def parse_packet(data: bytes) -> AgentPacket:
     i += 1
     rays = [d / 10 for d in v[i : i + ray_count]]
     liquid = [d / 10 for d in v[i + ray_count : i + 2 * ray_count]]
+    damage_dealt, kills = v[i + 2 * RAYS : i + 2 * RAYS + 2]
     return AgentPacket(
         frame=frame, episode=episode, cmd_seq=cmd_seq, room_index=room_index, room_count=room_count,
         attempt=attempt, objective=Objective(objective), terminal=bool(terminal), reason=Reason(reason),
@@ -149,25 +154,30 @@ def parse_packet(data: bytes) -> AgentPacket:
         mana=mana, mana_max=mana_max, goal_dx=goal_dx / 10, goal_dy=goal_dy / 10, goal_dist=goal_dist / 10,
         enemies_alive=enemies_alive, gold_left=gold_left, enemies=enemies, golds=golds,
         rays=rays, liquid_rays=liquid,
+        damage_dealt=damage_dealt / 1000, kills=kills,
     )
 
 
-def sensor_vector(packet: AgentPacket) -> np.ndarray:
+def sensor_vector(packet: AgentPacket, *, combat: bool = False) -> np.ndarray:
     """A flat float32 feature vector, roughly normalised, for a policy network."""
     room_w, room_h = 256.0, 160.0
+    enemy_slots = ENEMY_SLOTS if combat else MOVEMENT_ENEMY_SLOTS
+    gold_slots = GOLD_SLOTS if combat else MOVEMENT_GOLD_SLOTS
     values = [
         packet.x / room_w, packet.y / room_h, packet.vx / 200, packet.vy / 200,
         packet.hp / max(packet.max_hp, 0.01), float(packet.on_ground),
         packet.mana / max(packet.mana_max, 1),
         1 - packet.steps / max(packet.max_steps, 1),
         float(packet.has_goal), packet.goal_dx / room_w, packet.goal_dy / room_h, float(packet.in_goal),
-        packet.enemies_alive / ENEMY_SLOTS, packet.gold_left / GOLD_SLOTS,
+        packet.enemies_alive / enemy_slots, packet.gold_left / gold_slots,
     ]
     values += [1.0 if packet.objective == o else 0.0 for o in Objective]
-    for slot in range(ENEMY_SLOTS):
+    for slot in range(enemy_slots):
         e = packet.enemies[slot] if slot < len(packet.enemies) else None
         values += [e.dx / room_w, e.dy / room_h, 1.0] if e else [0.0, 0.0, 0.0]
-    for slot in range(GOLD_SLOTS):
+        if combat:
+            values.append(e.hp if e else 0.0)
+    for slot in range(gold_slots):
         g = packet.golds[slot] if slot < len(packet.golds) else None
         values += [g.dx / room_w, g.dy / room_h, 1.0] if g else [0.0, 0.0, 0.0]
     values += [d / RAY_RANGE for d in packet.rays]
@@ -175,7 +185,8 @@ def sensor_vector(packet: AgentPacket) -> np.ndarray:
     return np.asarray(values, dtype=np.float32)
 
 
-SENSOR_VECTOR_SIZE = 14 + len(Objective) + 3 * ENEMY_SLOTS + 3 * GOLD_SLOTS + 2 * RAYS
+SENSOR_VECTOR_SIZE = 14 + len(Objective) + 3 * MOVEMENT_ENEMY_SLOTS + 3 * MOVEMENT_GOLD_SLOTS + 2 * RAYS
+COMBAT_SENSOR_VECTOR_SIZE = 14 + len(Objective) + 4 * ENEMY_SLOTS + 3 * GOLD_SLOTS + 2 * RAYS
 
 
 def _locate(pixels: np.ndarray, search: int = 240) -> tuple[int, int, int, int] | None:
