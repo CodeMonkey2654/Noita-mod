@@ -1,8 +1,10 @@
-"""Save a PNG of an X display: python3 shot.py :1 out.png"""
+# Copyright 2026 the Noita RL contributors.
+"""Save a PNG of an X display: python3 shot.py :1 out.png."""
+
 import sys
 
 from PIL import Image
-from Xlib import X, display
+from Xlib import X, display  # ty: ignore[import-not-found]
 
 d = display.Display(sys.argv[1])
 root = d.screen().root

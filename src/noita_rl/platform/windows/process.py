@@ -1,15 +1,19 @@
+"""Module helpers."""
+
+# Copyright 2026 the Noita RL contributors.
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
-import win32api
-import win32con
-import win32gui
-import win32process
+import win32api  # ty: ignore[import-not-found]
+import win32con  # ty: ignore[import-not-found]
+import win32gui  # ty: ignore[import-not-found]
+import win32process  # ty: ignore[import-not-found]
 
 from noita_rl.platform.base import ProcessController, WindowInfo
 
@@ -17,25 +21,28 @@ NOITA_EXE = "noita.exe"
 
 
 def make_dpi_aware() -> None:
-    """Use physical pixels for window rectangles, matching what screen capture sees.
+    """
+    Use physical pixels for window rectangles, matching what screen capture sees.
 
     Without this, display scaling (e.g. 125%) makes window coordinates and screenshots
     disagree, so the capture lands in the wrong place.
     """
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # ty: ignore[missing-attribute]
     except (AttributeError, OSError):
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except (AttributeError, OSError):
-            pass
+        with contextlib.suppress(AttributeError, OSError):
+            ctypes.windll.user32.SetProcessDPIAware()  # ty: ignore[missing-attribute]
 
 
 def window_exe(hwnd: int) -> str:
-    """Executable file name (lower case) of the process that owns a window, or ""."""
+    """Return the lower-case executable name of the process that owns a window."""
     try:
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
-        handle = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        handle = win32api.OpenProcess(
+            win32con.PROCESS_QUERY_LIMITED_INFORMATION,
+            False,  # noqa: FBT003
+            pid,
+        )
         try:
             return PureWindowsPath(win32process.GetModuleFileNameEx(handle, 0)).name.lower()
         finally:
@@ -45,7 +52,7 @@ def window_exe(hwnd: int) -> str:
 
 
 def client_area(hwnd: int, title: str = "") -> WindowInfo:
-    """The window's drawable area (no title bar or borders) in screen pixels."""
+    """Return the window's drawable area in screen pixels."""
     _, _, width, height = win32gui.GetClientRect(hwnd)
     left, top = win32gui.ClientToScreen(hwnd, (0, 0))
     return WindowInfo(hwnd=hwnd, left=left, top=top, width=width, height=height, title=title)
@@ -68,20 +75,25 @@ def focus_window(hwnd: int, settle_s: float = 0.4) -> None:
 
 @dataclass(slots=True)
 class WindowsProcessController(ProcessController):
+    """WindowsProcessController."""
+
     executable: str
     args: list[str]
     _process: subprocess.Popen | None = None
 
     def launch(self, executable: str | None = None, args: list[str] | None = None) -> None:
+        """Launch."""
         if self._process and self.is_running():
             return
         cmd = [executable or self.executable, *(args or self.args)]
-        self._process = subprocess.Popen(cmd)
+        self._process = subprocess.Popen(cmd)  # noqa: S603
 
     def is_running(self) -> bool:
+        """Is running."""
         return self._process is not None and self._process.poll() is None
 
     def terminate(self) -> None:
+        """Terminate."""
         if self._process and self.is_running():
             self._process.terminate()
             try:
@@ -91,11 +103,15 @@ class WindowsProcessController(ProcessController):
         self._process = None
 
     def find_window(self, title_substring: str) -> WindowInfo | None:
-        """Noita's game window: owned by noita.exe, never just any window whose title
-        mentions Noita (a terminal or editor open in the Noita-mod folder would match)."""
+        """
+        Find the Noita game window owned by noita.exe.
+
+        A terminal or editor whose title merely mentions Noita does not match.
+        """
         matches: list[tuple[int, str]] = []
 
         def callback(hwnd: int, _: int) -> None:
+            """Visit one top-level window."""
             if not win32gui.IsWindowVisible(hwnd):
                 return
             title = win32gui.GetWindowText(hwnd)
@@ -109,10 +125,12 @@ class WindowsProcessController(ProcessController):
         return client_area(hwnd, title)
 
     def wait_for_window(self, title_substring: str, timeout_s: float = 60.0) -> WindowInfo:
+        """Wait for window."""
         deadline = time.time() + timeout_s
         while time.time() < deadline:
             window = self.find_window(title_substring)
             if window is not None:
                 return window
             time.sleep(0.25)
-        raise TimeoutError(f"Timed out waiting for window containing '{title_substring}'")
+        msg = f"Timed out waiting for window containing '{title_substring}'"
+        raise TimeoutError(msg)

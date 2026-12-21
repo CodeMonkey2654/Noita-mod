@@ -3,13 +3,15 @@ name = "noita-rl"
 version = "0.1.0"
 description = "Noita room and course editor mod, live-game Gymnasium environment, and plug-in RL agents."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "gymnasium>=1.0",
+    "mlflow>=2.16",
     "numpy>=1.26",
     "pillow>=10",
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
+    "torch>=2.2",
     "pywin32>=306; sys_platform == 'win32'",
     "mss>=9.0; sys_platform == 'win32'",
 ]
@@ -17,14 +19,13 @@ dependencies = [
 [project.scripts]
 noita-rl = "noita_rl.cli:main"
 
-[project.optional-dependencies]
-training = ["stable-baselines3>=2.7,<3"]
-
 [dependency-groups]
 dev = [
+    "defusedxml>=0.7.1",
     "lupa>=2.8",
     "pytest>=8",
     "ruff>=0.8",
+    "ty>=0.0.1",
 ]
 
 [build-system]
@@ -36,12 +37,24 @@ packages = ["src/noita_rl"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
-ignore = ["E501"]
+select = ["ALL"]
+ignore = [
+    "COM812",
+    "D203",
+    "D212",
+    "ISC001",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py" = ["CPY001", "D104"]
+"tests/**/*.py" = ["S101"]
+
+[tool.ty.environment]
+python-version = "3.11"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

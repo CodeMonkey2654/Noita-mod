@@ -1,6 +1,6 @@
 <Biome>
-	<!-- Modelled on vanilla data/biome/boss_arena_top.xml: an open-air biome with no
-	     wang template and no materials, so world generation produces only air. -->
+	<!-- Open air, no wang template. Training rooms up to 64x64 tiles (512 px) are
+	     stamped into this biome by the mod; vanilla terrain never overlaps them. -->
 	<Topology
 		name="Room Editor"
 		background_image="data/weather_gfx/background_cave_02.png"

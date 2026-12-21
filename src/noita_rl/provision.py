@@ -1,4 +1,6 @@
-"""Prepare a Noita user-data directory for an unattended RL-agent run.
+# Copyright 2026 the Noita RL contributors.
+"""
+Prepare a Noita user-data directory for an unattended RL-agent run.
 
 A headless instance (Linux/Wine on a cluster) has nobody to click through the menus, so
 everything a person would set in game is written to files before launch:
@@ -14,11 +16,16 @@ Rooms use the editor's NRE2 format (mod/files/editor/model.lua).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from noita_rl.modsettings import Value, write_mod_settings
+
+_N1 = 9
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 WIDTH, HEIGHT = 32, 20
 AIR, STEEL = 1, 4
@@ -31,10 +38,13 @@ class Room:
     """A blueprint, like EditorModel.new(): a steel box with an air interior."""
 
     name: str
-    tiles: list[int] = field(default_factory=lambda: [
-        STEEL if x in (0, WIDTH - 1) or y == 0 or y >= HEIGHT - 2 else AIR
-        for y in range(HEIGHT) for x in range(WIDTH)
-    ])
+    tiles: list[int] = field(
+        default_factory=lambda: [
+            STEEL if x in (0, WIDTH - 1) or y == 0 or y >= HEIGHT - 2 else AIR
+            for y in range(HEIGHT)
+            for x in range(WIDTH)
+        ]
+    )
     objects: dict[int, int] = field(default_factory=dict)  # 1-based cell -> entity kind
     spawn: tuple[int, int] = (3, 16)  # cell x, y (as in EditorModel.new)
     goal: tuple[int, int, int, int] | None = (27, 14, 30, 17)  # x0, y0, x1, y1 inclusive
@@ -42,16 +52,20 @@ class Room:
     seconds: int = 30
 
     def set(self, x: int, y: int, material: int) -> Room:
+        """Set."""
         self.tiles[y * WIDTH + x] = material
         return self
 
     def encode(self) -> str:
+        """Encode."""
         spawn = self.spawn[1] * WIDTH + self.spawn[0] + 1
         tiles = "".join(str(t) for t in self.tiles)
         objects = "".join(str(self.objects.get(i + 1, 0)) for i in range(WIDTH * HEIGHT))
         goal = ",".join(map(str, self.goal)) if self.goal else "-"
-        return (f"NRE2:{spawn}:{tiles}:{objects}:{goal}:{OBJECTIVES[self.objective]}"
-                f":{TIME_LIMITS.index(self.seconds) + 1}:{self.name}")
+        return (
+            f"NRE2:{spawn}:{tiles}:{objects}:{goal}:{OBJECTIVES[self.objective]}"
+            f":{TIME_LIMITS.index(self.seconds) + 1}:{self.name}"
+        )
 
 
 def flat_room(name: str = "flat") -> Room:
@@ -60,7 +74,7 @@ def flat_room(name: str = "flat") -> Room:
 
 
 def step_room(name: str = "step") -> Room:
-    """A two-tile block to jump over (like the toy env's 'step')."""
+    """Build a two-tile block to jump over, matching the toy env's step room."""
     room = Room(name)
     for y in (16, 17):
         for x in (14, 15):
@@ -113,15 +127,27 @@ def room_blueprint(room: Room | str) -> tuple[str, str]:
     if room.startswith(("NRE1:", "NRE2:")):
         name = room.rsplit(":", 1)[-1] if room.startswith("NRE2:") else "room"
         return name, room
-    raise ValueError(f"Unknown room {room!r}: use {sorted(BUILTIN_ROOMS)} or an NRE2 blueprint")
+    msg = f"Unknown room {room!r}: use {sorted(BUILTIN_ROOMS)} or an NRE2 blueprint"
+    raise ValueError(msg)
 
 
-def provision(userdata: Path, rooms: Sequence[Room | str], *, slot: int = 1, overlay: bool = False,
-              width: int = 1280, height: int = 720, extra: dict[str, Value] | None = None,
-              game_dir: Path | None = None, low_quality: bool = True,
-              internal_size: tuple[int, int] | None = None, framerate: int = 60,
-              sandbox: bool = True) -> None:
-    """Write save00/ and save_shared/ under `userdata` for an RL-agent run of `rooms`.
+def provision(  # noqa: PLR0913
+    userdata: Path,
+    rooms: Sequence[Room | str],
+    *,
+    slot: int = 1,
+    overlay: bool = False,
+    width: int = 1280,
+    height: int = 720,
+    extra: dict[str, Value] | None = None,
+    game_dir: Path | None = None,
+    low_quality: bool = True,
+    internal_size: tuple[int, int] | None = None,
+    framerate: int = 60,
+    sandbox: bool = True,
+) -> None:
+    """
+    Write save00/ and save_shared/ under `userdata` for an RL-agent run of `rooms`.
 
     game_dir (default: userdata) holds _version_hash.txt; recording it as the last started
     version stops Noita from opening its release-notes popup. low_quality turns down
@@ -130,8 +156,9 @@ def provision(userdata: Path, rooms: Sequence[Room | str], *, slot: int = 1, ove
     stays width x height, which keeps the menu layout (and scripted clicks) fixed.
     sandbox=False lets mods that request it use the unrestricted Lua API (files, ffi).
     """
-    if not 1 <= slot <= 9:
-        raise ValueError("slot must be 1..9")
+    if not 1 <= slot <= _N1:
+        msg = "slot must be 1..9"
+        raise ValueError(msg)
     save00, shared = Path(userdata) / "save00", Path(userdata) / "save_shared"
     save00.mkdir(parents=True, exist_ok=True)
     shared.mkdir(parents=True, exist_ok=True)
@@ -141,8 +168,20 @@ def provision(userdata: Path, rooms: Sequence[Room | str], *, slot: int = 1, ove
         hash_file = Path(game_dir or userdata) / "_version_hash.txt"
         version = hash_file.read_text(encoding="utf-8").strip() if hash_file.exists() else ""
         iw, ih = internal_size or (width, height)
-        config.write_text(CONFIG.format(w=width, h=height, iw=iw, ih=ih, framerate=framerate, sandbox=int(sandbox), version=version, low=int(low_quality),
-                                        particles=0 if low_quality else 1), encoding="utf-8")
+        config.write_text(
+            CONFIG.format(
+                w=width,
+                h=height,
+                iw=iw,
+                ih=ih,
+                framerate=framerate,
+                sandbox=int(sandbox),
+                version=version,
+                low=int(low_quality),
+                particles=0 if low_quality else 1,
+            ),
+            encoding="utf-8",
+        )
     settings: dict[str, Value] = {
         "noita_rl._version": 2.0,  # mod_settings_version in mod/settings.lua
         "noita_rl.mode": "agent",
@@ -151,7 +190,8 @@ def provision(userdata: Path, rooms: Sequence[Room | str], *, slot: int = 1, ove
     }
     blueprints = [room_blueprint(room) for room in rooms]
     if not blueprints:
-        raise ValueError("A course needs at least one room")
+        msg = "A course needs at least one room"
+        raise ValueError(msg)
     settings[f"noita_rl.course_slot_{slot}"] = ",".join(name for name, _ in blueprints)
     settings.update({f"noita_rl.room_{name}": text for name, text in blueprints})
     settings.update(extra or {})

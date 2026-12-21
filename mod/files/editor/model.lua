@@ -35,7 +35,52 @@ local function goal_text(goal)
     return goal.x0 .. "," .. goal.y0 .. "," .. goal.x1 .. "," .. goal.y1
 end
 
+local function room_width(room)
+    return (type(room) == "table" and room.width) or M.width
+end
+
+local function room_height(room)
+    return (type(room) == "table" and room.height) or M.height
+end
+
+local function encode_nre3(room)
+    local width, height = room.width, room.height
+    local tiles, objects = {}, {}
+    for i = 1, width * height do
+        tiles[i] = tostring(room.tiles[i] or 1)
+        objects[i] = tostring(room.objects[i] or 0)
+    end
+    local goal = room.goal and (room.goal.x0 .. "," .. room.goal.y0 .. "," .. room.goal.x1 .. "," .. room.goal.y1) or "-"
+    return "NRE3:" .. width .. ":" .. height .. ":" .. room.spawn .. ":" .. table.concat(tiles) .. ":"
+        .. table.concat(objects) .. ":" .. goal .. ":" .. room.objective .. ":" .. room.time .. ":" .. room.name
+end
+
+local function decode_nre3(text)
+    local width, height, spawn, tiles, objects, goal, objective, time, name = string.match(text,
+        "^NRE3:(%d+):(%d+):(%d+):([1-8]+):([0-3]+):([%d,%-]+):(%d):(%d):([a-z][a-z0-9_]*)$")
+    width, height, spawn = tonumber(width), tonumber(height), tonumber(spawn)
+    objective, time = tonumber(objective), tonumber(time)
+    if not width or width < 1 or width > 64 or not height or height < 1 or height > 64 then return nil end
+    if not spawn or #tiles ~= width * height or #objects ~= width * height then return nil end
+    if not M.objectives[objective or 0] or not M.time_limits[time or 0] or #name > 32 then return nil end
+    local room = {width = width, height = height, spawn = spawn, tiles = {}, objects = {},
+        objective = objective, time = time, name = name}
+    for i = 1, #tiles do
+        room.tiles[i] = tonumber(string.sub(tiles, i, i))
+        local object = tonumber(string.sub(objects, i, i))
+        if object ~= 0 then room.objects[i] = object end
+    end
+    if goal ~= "-" then
+        local x0, y0, x1, y1 = string.match(goal, "^(%d+),(%d+),(%d+),(%d+)$")
+        x0, y0, x1, y1 = tonumber(x0), tonumber(y0), tonumber(x1), tonumber(y1)
+        if not x0 or x1 < x0 or y1 < y0 or x1 >= width or y1 >= height then return nil end
+        room.goal = {x0 = x0, y0 = y0, x1 = x1, y1 = y1}
+    end
+    return room
+end
+
 function M.encode(room)
+    if type(room) == "table" and room.width then return encode_nre3(room) end
     local tiles, objects = {}, {}
     for i = 1, M.width * M.height do
         tiles[i] = tostring(room.tiles[i])
@@ -60,6 +105,7 @@ end
 
 function M.decode(text)
     if type(text) ~= "string" then return nil end
+    if string.sub(text, 1, 5) == "NRE3:" then return decode_nre3(text) end
     -- Version 1 saves (before goals and objectives) still load with defaults.
     local spawn, tiles, objects = string.match(text, "^NRE1:(%d+):([1-8]+):([0-3]+)$")
     if spawn then
@@ -106,21 +152,22 @@ function M.paint(room, index, tool, value)
     end
 end
 
-function M.cell_xy(index)
-    return (index - 1) % M.width, math.floor((index - 1) / M.width)
+function M.cell_xy(index, room)
+    local width = room_width(room)
+    return (index - 1) % width, math.floor((index - 1) / width)
 end
 
 -- Goal zone is the rectangle spanned by two cells (drag start and current cell).
 function M.set_goal(room, anchor, index)
-    local ax, ay = M.cell_xy(anchor)
-    local bx, by = M.cell_xy(index)
+    local ax, ay = M.cell_xy(anchor, room)
+    local bx, by = M.cell_xy(index, room)
     room.goal = {x0 = math.min(ax, bx), y0 = math.min(ay, by), x1 = math.max(ax, bx), y1 = math.max(ay, by)}
 end
 
 function M.in_goal(room, index)
     local g = room.goal
     if not g then return false end
-    local x, y = M.cell_xy(index)
+    local x, y = M.cell_xy(index, room)
     return x >= g.x0 and x <= g.x1 and y >= g.y0 and y <= g.y1
 end
 
@@ -130,9 +177,10 @@ function M.goal_rect(room)
     return {g.x0 * M.cell, g.y0 * M.cell, (g.x1 + 1) * M.cell, (g.y1 + 1) * M.cell}
 end
 
-function M.position(index)
-    return ((index - 1) % M.width) * M.cell + M.cell / 2,
-        math.floor((index - 1) / M.width) * M.cell + M.cell / 2
+function M.position(index, room)
+    local width = room_width(room)
+    return ((index - 1) % width) * M.cell + M.cell / 2,
+        math.floor((index - 1) / width) * M.cell + M.cell / 2
 end
 
 -- Courses: saved rooms laid out left to right in the world, played in order.
@@ -177,8 +225,10 @@ end
 -- Agent-only progress shaping, in reward per pixel, for reach-goal rooms.
 M.goal_progress_scale = 0.01
 
-function M.outside(ox, oy, x, y)
-    return x < ox - 32 or x > ox + M.width * M.cell + 32 or y < oy - 32 or y > oy + M.height * M.cell + 32
+function M.outside(ox, oy, x, y, room)
+    local width = room_width(room) * M.cell
+    local height = room_height(room) * M.cell
+    return x < ox - 32 or x > ox + width + 32 or y < oy - 32 or y > oy + height + 32
 end
 
 -- Room names double as scenario ids, file names and course entries.
@@ -212,7 +262,8 @@ end
 -- Returns nil when the room is a playable, scoreable task; otherwise a message.
 function M.problem(room)
     local spawn = room.spawn
-    if room.tiles[spawn] ~= 1 or spawn <= M.width or room.tiles[spawn - M.width] ~= 1 then
+    local width = room_width(room)
+    if room.tiles[spawn] ~= 1 or spawn <= width or room.tiles[spawn - width] ~= 1 then
         return "Player spawn needs air in its cell and the cell above."
     end
     local enemies, gold = M.counts(room)

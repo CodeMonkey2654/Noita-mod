@@ -13,6 +13,11 @@ local COURSE_SLOT_PREFIX = "noita_rl.course_slot_"
 local PLAY_COURSE_KEY = "noita_rl.play_course"
 local BLUEPRINT_SLOT_PREFIX = "noita_rl.editor_slot_"
 local SYNC_REQUEST_KEY = "noita_rl.editor_sync_request"
+local catalog
+if type(dofile) == "function" then
+    local ok, mod = pcall(dofile, "mods/noita_rl/files/rooms/catalog.lua")
+    if ok and type(mod) == "table" then catalog = mod end
+end
 local function chosen_slot()
     local slot = tonumber(ModSettingGet(PLAY_COURSE_KEY))
     if slot and slot >= 1 and slot <= M.course_slots then return math.floor(slot) end
@@ -81,11 +86,27 @@ local function refresh_library()
 end
 
 local function component(kind)
-    return EntityGetFirstComponentIncludingDisabled(E.player, kind)
+    if not E.player or type(EntityGetFirstComponentIncludingDisabled) ~= "function" then return nil end
+    local ok, comp = pcall(EntityGetFirstComponentIncludingDisabled, E.player, kind)
+    if ok then return comp end
+    return nil
+end
+
+local function value2(comp, field)
+    if not comp or type(ComponentGetValue2) ~= "function" then return nil end
+    local ok, value = pcall(ComponentGetValue2, comp, field)
+    if ok then return value end
+    return nil
+end
+
+local function living(entity)
+    if not entity or type(EntityGetIsAlive) ~= "function" then return false end
+    local ok, value = pcall(EntityGetIsAlive, entity)
+    return ok and value == true
 end
 
 local function teleport(room, ox, oy)
-    local x, y = M.position(room.spawn)
+    local x, y = M.position(room.spawn, room)
     EntitySetTransform(E.player, ox + x, oy + y)
     local character = component("CharacterDataComponent")
     if character then ComponentSetValue2(character, "mVelocity", 0, 0) end
@@ -106,10 +127,11 @@ local function heal(frames)
     end
 end
 
-local function clear_entities_near(ox, oy)
+local function clear_entities_near(ox, oy, radius, cx, cy)
     -- Include projectiles and dropped loot, but never the player or their inventory.
+    radius, cx, cy = radius or 256, cx or (ox + 128), cy or (oy + 80)
     for _, tag in ipairs({"enemy", "projectile", "item_pickup"}) do
-        for _, entity in ipairs(EntityGetInRadiusWithTag(ox + 128, oy + 80, 256, tag) or {}) do
+        for _, entity in ipairs(EntityGetInRadiusWithTag(cx, cy, radius, tag) or {}) do
             if EntityGetRootEntity(entity) ~= E.player then EntityKill(entity) end
         end
     end
@@ -128,12 +150,18 @@ end
 
 -- Stamp a room's terrain with its top-left corner at world (ox, oy).
 local function build_room(room, ox, oy)
-    clear_entities_near(ox, oy)
+    if room.width then
+        local w, h = room.width * M.cell, room.height * M.cell
+        local reach = math.max(256, math.sqrt(w * w + h * h))
+        clear_entities_near(ox, oy, reach, ox + w / 2, oy + h / 2)
+    else
+        clear_entities_near(ox, oy)
+    end
     -- Clear simulated liquids and damaged terrain as well as the original tiles.
     stamp("clear", ox - 32, oy - 32)
     for index, material in ipairs(room.tiles) do
         if material ~= 1 then
-            local x, y = M.position(index)
+            local x, y = M.position(index, room)
             stamp(M.materials[material], ox + x - 4, oy + y - 4)
         end
     end
@@ -163,15 +191,20 @@ local function start_room()
     local ox, oy = M.room_origin(run.index)
     clear_spawned()
     build_room(room, ox, oy)
-    noita_rl_apply_loadout(E.player, {player = {
-        hp = 4, gold = 0,
+    local scenario = {player = {
+        hp = 4, gold = room.gold or 0,
         inventory = {{entity = "data/entities/items/wand_level_01.xml", spells = {"LIGHT_BULLET"}}},
-    }})
+    }}
+    if room.loadout and type(noita_rl_starter) == "function" then
+        scenario = noita_rl_starter(room.loadout, room.seed or 1)
+        scenario.player.gold = room.gold or scenario.player.gold or 0
+    end
+    noita_rl_apply_loadout(E.player, scenario)
     local wallet = component("WalletComponent")
-    if wallet then ComponentSetValue2(wallet, "money", 0) end
+    if wallet then ComponentSetValue2(wallet, "money", scenario.player.gold or 0) end
     teleport(room, ox, oy)
     for index, kind in pairs(room.objects) do
-        local x, y = M.position(index)
+        local x, y = M.position(index, room)
         local entity = EntityLoad(M.entities[kind].path, ox + x, oy + y)
         if entity and entity ~= 0 then table.insert(E.spawned, {entity = entity, kind = kind}) end
     end
@@ -181,8 +214,20 @@ local function start_room()
     E.play_frame = GameGetFrameNum()
     -- Reward bookkeeping for agent episodes (EditorModel.rewards for the room's objective).
     run.last_hp = 4 -- heal() below restores 4 HP
-    run.last_gold, run.kills, run.episode_return = 0, 0, 0
-    local x, y = EntityGetTransform(E.player)
+    run.last_gold, run.kills, run.episode_return = room.gold or 0, 0, 0
+    run.visited, run.workshop = {}, room.workshop == true
+    run.damage_book = {}
+    run.inventory_stamp = (run.inventory_stamp or 0) + 1
+    if run.workshop and NoitaAgent.actions then
+        NoitaAgent.actions.open_shop(run, room.seed or 1)
+    end
+    local x, y = 0, 0
+    if E.player and type(EntityGetTransform) == "function" then
+        local ok, a, b = pcall(EntityGetTransform, E.player)
+        if ok and type(a) == "number" then x, y = a, b or 0 end
+    end
+    -- Baseline is this room's spawn, so a new room does not score depth against 0 or the last room.
+    run.max_depth = y
     run.last_goal_distance = M.goal_distance(room, ox, oy, x, y)
     -- Keep controls disabled until the GUI mouse click has been released.
     controls(false)
@@ -318,20 +363,23 @@ local function room_result()
     local damage = component("DamageModelComponent")
     local x, y = EntityGetTransform(E.player)
     -- Third value: the terminal reason code reported to the agent (NoitaAgent.REASON).
-    if damage and ComponentGetValue2(damage, "hp") <= 0.04 then return false, "died", 2 end
-    if M.outside(ox, oy, x, y) then return false, "left the room", 3 end
+    local hp_now = value2(damage, "hp")
+    if type(hp_now) == "number" and hp_now <= 0.04 then return false, "died", 2 end
+    if M.outside(ox, oy, x, y, room) then return false, "left the room", 3 end
     if objective == "reach_goal" then
         if M.in_goal_world(room, ox, oy, x, y) then return true, "reached goal in " .. seconds, 1 end
     elseif objective == "kill_all" then
         local alive = 0
         for _, spawned in ipairs(E.spawned) do
-            if M.entities[spawned.kind].enemy and EntityGetIsAlive(spawned.entity) then alive = alive + 1 end
+            local info = M.entities[spawned.kind]
+            if info and info.enemy and living(spawned.entity) then alive = alive + 1 end
         end
         if alive == 0 then return true, "all enemies killed in " .. seconds, 1 end
     elseif objective == "collect_gold" then
         local _, gold = M.counts(room)
         local wallet = component("WalletComponent")
-        if wallet and ComponentGetValue2(wallet, "money") >= gold then
+        local money = value2(wallet, "money")
+        if type(money) == "number" and money >= gold then
             return true, "collected all gold in " .. seconds, 1
         end
     end
@@ -427,9 +475,23 @@ function noita_editor_pre_update()
         controls(false)
         local control = component("ControlsComponent")
         if not control then return end
-        if E.run and not E.run.done and GameGetFrameNum() > E.play_frame + 1 then
-            E.buttons, E.aim_x, E.aim_y = NoitaAgent.apply_controls(E.player, control, E.control_state,
-                E.channel and E.channel.mask)
+        if E.channel and E.channel.force_release then
+            NoitaAgent.release_controls(control, E.control_state)
+            E.channel.force_release = nil
+            E.buttons, E.aim_x, E.aim_y = 0, 0, 0
+        elseif E.run and E.run.workshop and not E.run.done then
+            NoitaAgent.release_controls(control, E.control_state)
+            local body = component("CharacterDataComponent")
+            if body then ComponentSetValue2(body, "mVelocity", 0, 0) end
+            E.buttons, E.aim_x, E.aim_y = 0, 0, 0
+        elseif E.run and not E.run.done and GameGetFrameNum() > E.play_frame + 1 then
+            if E.channel and E.channel.combat then
+                E.buttons, E.aim_x, E.aim_y = NoitaAgent.apply_combat(
+                    E.player, control, E.control_state, E.channel.combat)
+            else
+                E.buttons, E.aim_x, E.aim_y = NoitaAgent.apply_controls(
+                    E.player, control, E.control_state, nil)
+            end
         else
             NoitaAgent.release_controls(control, E.control_state) -- frozen while a result is shown
             E.buttons, E.aim_x, E.aim_y = 0, 0, 0
@@ -546,23 +608,54 @@ local function agent_reward(run, room, success)
         run.last_goal_distance = distance
     end
     local damage = component("DamageModelComponent")
-    local hp = damage and ComponentGetValue2(damage, "hp") or 0
-    if hp < run.last_hp - 0.0001 then reward = reward + rewards.damage_taken end
+    local hp = value2(damage, "hp")
+    if type(hp) ~= "number" then hp = run.last_hp or 0 end
+    run.damage_taken_step = 0
+    if hp < run.last_hp - 0.0001 then
+        run.damage_taken_step = run.last_hp - hp
+        -- Wire is centi of displayed HP. Component hp is displayed / 25.
+        run.damage_taken_centi = (run.damage_taken_centi or 0) + NoitaAgent.damage_taken_centi(run.last_hp - hp)
+        reward = reward + rewards.damage_taken
+    end
     run.last_hp = hp
     local wallet = component("WalletComponent")
-    local gold = wallet and ComponentGetValue2(wallet, "money") or 0
+    local gold = value2(wallet, "money") or 0
     if gold > run.last_gold then reward = reward + rewards.pickup_gold * (gold - run.last_gold) end
     run.last_gold = gold
     local alive_now = 0
     for _, spawned in ipairs(E.spawned) do
-        if M.entities[spawned.kind].enemy and EntityGetIsAlive(spawned.entity) then alive_now = alive_now + 1 end
+        local info = M.entities[spawned.kind]
+        if info and info.enemy and living(spawned.entity) then alive_now = alive_now + 1 end
     end
     local enemies = M.counts(room)
     local kills = enemies - alive_now
-    if kills > run.kills then reward = reward + rewards.enemy_kill * (kills - run.kills) end
+    run.kills_step = 0
+    if kills > run.kills then
+        run.kills_step = kills - run.kills
+        reward = reward + rewards.enemy_kill * run.kills_step
+    end
     run.kills = kills
     if success then reward = reward + rewards.goal_reached end
     return reward
+end
+
+local function enemy_hp_samples()
+    local samples = {}
+    for _, spawned in ipairs(E.spawned) do
+        local info = M.entities[spawned.kind]
+        if info and info.enemy then
+            local hp = 0
+            local damage = EntityGetFirstComponentIncludingDisabled(spawned.entity, "DamageModelComponent")
+            if damage and type(ComponentGetValue2) == "function" then
+                local ok, value = pcall(ComponentGetValue2, damage, "hp")
+                if ok and type(value) == "number" then
+                    hp = math.max(0, value) * NoitaAgent.HP_SCALE
+                end
+            end
+            samples[#samples + 1] = {spawned.entity, hp}
+        end
+    end
+    return samples
 end
 
 -- One agent frame: commands, scoring, sensors, strip and overlay. A finished episode is
@@ -573,7 +666,25 @@ local function update_agent(gui)
     local command = A.read_commands(E.input)
     if E.channel_command then command, E.channel_command = E.channel_command, nil end
     if E.input.toggle_overlay then E.input.toggle_overlay = nil; E.overlay = not E.overlay end
-    if command then
+    if command and command.op then
+        E.cmd_seq = E.cmd_seq + 1
+        if command.gold then
+            local wallet = component("WalletComponent")
+            if wallet then ComponentSetValue2(wallet, "money", command.gold) end
+            run.last_gold = command.gold
+        end
+        if command.op == "scenario" and catalog then
+            local next_room = catalog.realize_index(command.index, command.seed)
+            if next_room then
+                run.rooms[run.index], run.ids[run.index], run.attempts = next_room, next_room.name, 0
+                start_room()
+            end
+        elseif command.op == "done" then
+            run.workshop = false
+        elseif command.op == "restart" then
+            start_room()
+        end
+    elseif command then
         E.cmd_seq = E.cmd_seq + 1
         if command.room and command.room >= 1 and command.room <= #run.rooms then
             run.index = command.room
@@ -589,16 +700,20 @@ local function update_agent(gui)
         reward = agent_reward(run, room, success == true)
         run.episode_return = run.episode_return + reward
         if success ~= nil then run.done = {reason = reason, frame = now, steps = now - E.play_frame} end
-    elseif now - run.done.frame >= A.HOLD_FRAMES then
-        if run.done.reason == A.REASON.success then
-            run.index, run.attempts = run.index % #run.rooms + 1, 0
+    else
+        run.damage_taken_step, run.kills_step = 0, 0
+        if now - run.done.frame >= A.HOLD_FRAMES then
+            if run.done.reason == A.REASON.success then
+                run.index, run.attempts = run.index % #run.rooms + 1, 0
+            end
+            start_room()
+            room, run.done = run.rooms[run.index], nil
         end
-        start_room()
-        room, run.done = run.rooms[run.index], nil
     end
 
     local ox, oy = M.room_origin(run.index)
-    local s = A.sense({player = E.player, room = room, ox = ox, oy = oy, spawned = E.spawned, model = M})
+    local s = A.sense({player = E.player, room = room, ox = ox, oy = oy, spawned = E.spawned, model = M,
+        max_steps = M.max_steps(room)})
     s.frame, s.episode, s.cmd_seq = now, E.episode, E.cmd_seq
     s.room_index, s.room_count, s.attempt, s.objective = run.index, #run.rooms, run.attempts, room.objective
     s.terminal, s.reason = run.done ~= nil, run.done and run.done.reason or 0
@@ -606,7 +721,59 @@ local function update_agent(gui)
     s.max_steps = M.max_steps(room)
     s.reward, s.episode_return, s.overlay = reward, run.episode_return, E.overlay
     s.buttons, s.aim_x, s.aim_y = E.buttons or 0, E.aim_x or 0, E.aim_y or 0
+    s.echo = E.channel and E.channel.last_echo or {0, 0, 0, 0, 0, 0, 0}
+    s.frame_delta = 4
+    s.player_q = A.build_player_q(s, s.max_steps, room.objective)
     local bytes = A.pack(s)
+    local wire = bytes
+        if A.observe then
+        local died = run.done and (run.done.reason == A.REASON.died or run.done.reason == A.REASON.left_room)
+        local cleared = run.done and run.done.reason == A.REASON.success
+        local outcome = 0
+        if E.channel and E.channel.desync then outcome = 4
+        elseif run.done and run.done.reason == A.REASON.timeout then outcome = 3
+        elseif cleared then outcome = 2
+        elseif died then outcome = 1 end
+        run.damage_book = run.damage_book or {}
+        local echo = {0, 0, 0, 0, 0, 0, 0, 0}
+        local echo_cmd = -1
+        if E.channel then
+            for i = 1, 7 do echo[i] = E.channel.last_echo[i] or 0 end
+            echo[8] = E.channel.applied_repeat or 0
+            echo_cmd = E.channel.last_cmd or -1
+        end
+        local wx, wy = EntityGetTransform(E.player)
+        local heads = room.enabled_heads or 127
+        local alts = room.alt_legal or 31
+        local shop = 0
+        local book = run.workshop_state
+        if run.workshop and book then
+            for i, offer in ipairs(book.spells or {}) do
+                if i <= 6 and offer.container == 5 then shop = shop + 2 ^ (i - 1) end
+            end
+        end
+        local observation = A.observe({
+            player = E.player, room = room, run = run, ox = ox, oy = oy,
+            world_x = wx, world_y = wy, spawned = E.spawned, visited = run.visited,
+            sense = s, aim_x = s.aim_x, aim_y = s.aim_y,
+            aim_r = E.channel and E.channel.combat and E.channel.combat.aim_r or 1,
+            steps = s.steps, max_steps = s.max_steps,
+            header = {
+                mode = run.workshop and 1 or 0, outcome = outcome,
+                seq = E.channel and E.channel.seq or 0, frame = now,
+                frame_delta = run.workshop and 0 or (E.channel and E.channel.applied_repeat or 0),
+                biome_id = room.stage or 0, enabled_heads = heads, alt_legal = alts,
+                echo = echo, echo_cmd = echo_cmd,
+                died = died and true or false, cleared = cleared and true or false,
+                damage_dealt = A.account_damage(run.damage_book, enemy_hp_samples()),
+                damage_taken = run.damage_taken_centi or 0,
+                kills = run.kills or 0, gold = s.gold or 0,
+                workshop_steps = book and book.steps or 0, shop_mask = shop,
+                max_depth_px = 0,
+            },
+        })
+        if type(observation) == "string" then wire = observation end
+    end
     local top = A.draw_strip(gui, bytes)
     if E.overlay then
         local wx, wy = EntityGetTransform(E.player)
@@ -616,8 +783,13 @@ local function update_agent(gui)
     end
     if E.channel then
         -- Headless training: wait here for Python's next action (NoitaAgent.exchange).
-        local action = A.exchange(E.channel, bytes, now, run.done ~= nil and run.done.frame == now)
-        if action and action.command >= 0 then
+        local action = A.exchange(E.channel, wire, now, run.done ~= nil and run.done.frame == now)
+        if action and A.actions then
+            E.channel_command = A.actions.interpret({
+                command = action.command, aim_bin = action.aim_bin, wand = action.wand,
+                run = run, gold = run.last_gold,
+            })
+        elseif action and action.command >= 0 then
             E.channel_command = action.command > 0 and {room = action.command} or {}
         end
     end

@@ -1,9 +1,14 @@
+"""Module helpers."""
+
+# Copyright 2026 the Noita RL contributors.
 from pathlib import Path
+from typing import Protocol, cast
 
 import pytest
 
 from noita_rl.modsettings import (
     encode_mod_settings,
+    fastlz_decompress,
     fastlz_literals,
     parse_mod_settings,
     read_mod_settings,
@@ -13,40 +18,62 @@ from noita_rl.provision import flat_room, provision, step_room
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def lua_model():
+class _EditorModel(Protocol):
+    """The subset of EditorModel these tests call."""
+
+    def encode(self, room: object) -> str:
+        """Encode a room."""
+
+    def decode(self, text: str) -> object:
+        """Decode a blueprint."""
+
+    def new(self) -> object:
+        """Build an empty room."""
+
+    def problem(self, room: object) -> object:
+        """Return a problem string, or nil."""
+
+
+def lua_model() -> _EditorModel:
+    """Load EditorModel from the mod."""
     lupa = pytest.importorskip("lupa")
     lua = lupa.LuaRuntime()
     lua.execute((ROOT / "mod/files/editor/model.lua").read_text(encoding="utf-8"))
-    return lua.globals().EditorModel
+    return cast("_EditorModel", lua.globals().EditorModel)
 
 
-def test_mod_settings_round_trip_every_type():
+def test_mod_settings_round_trip_every_type() -> None:
+    """Test mod settings round trip every type."""
     settings = {"s": "agent", "t": True, "f": False, "n": 2.0, "none": None, "long": "x" * 1000}
     data = encode_mod_settings(settings)
-    compressed, uncompressed = int.from_bytes(data[:4], "little"), int.from_bytes(data[4:8], "little")
+    compressed, uncompressed = (
+        int.from_bytes(data[:4], "little"),
+        int.from_bytes(data[4:8], "little"),
+    )
     assert compressed != uncompressed  # Noita ignores a body stored uncompressed
     assert parse_mod_settings(data) == settings
 
 
-def test_fastlz_literals_decode():
-    from noita_rl.modsettings import fastlz_decompress
-
+def test_fastlz_literals_decode() -> None:
+    """Test fastlz literals decode."""
     for size in (1, 31, 32, 33, 1000):
         data = bytes(range(256)) * 4
         data = data[:size]
         assert fastlz_decompress(fastlz_literals(data), size) == data
 
 
-def test_rooms_are_valid_in_the_mod_model():
-    M = lua_model()
-    assert flat_room("my_room").encode() == M.encode(M.new())
+def test_rooms_are_valid_in_the_mod_model() -> None:
+    """Test rooms are valid in the mod model."""
+    model = lua_model()
+    assert flat_room("my_room").encode() == model.encode(model.new())
     for room in (flat_room(), step_room()):
-        decoded = M.decode(room.encode())
+        decoded = model.decode(room.encode())
         assert decoded is not None
-        assert M.problem(decoded) is None
+        assert model.problem(decoded) is None
 
 
-def test_provision_writes_an_agent_course(tmp_path):
+def test_provision_writes_an_agent_course(tmp_path: Path) -> None:
+    """Test provision writes an agent course."""
     (tmp_path / "_version_hash.txt").write_text("abc123\n")
     provision(tmp_path, [flat_room(), step_room()], slot=2, internal_size=(640, 360))
     settings = read_mod_settings(tmp_path / "save00" / "mod_settings.bin")
@@ -56,6 +83,11 @@ def test_provision_writes_an_agent_course(tmp_path):
     assert settings["noita_rl.room_step"] == step_room().encode()
     assert 'name="noita_rl"' in (tmp_path / "save00" / "mod_config.xml").read_text()
     config = (tmp_path / "save_shared" / "config.xml").read_text()
-    for expected in ('last_started_game_version_hash="abc123"', 'mods_disclaimer_accepted="1"',
-                     'application_pause_when_unfocused="0"', 'internal_size_w="640"', 'window_w="1280"'):
+    for expected in (
+        'last_started_game_version_hash="abc123"',
+        'mods_disclaimer_accepted="1"',
+        'application_pause_when_unfocused="0"',
+        'internal_size_w="640"',
+        'window_w="1280"',
+    ):
         assert expected in config
