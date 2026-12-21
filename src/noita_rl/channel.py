@@ -116,7 +116,9 @@ class FileChannel:
             f"{int(command)} {max(1, int(repeat))}\n"
         )
         tmp = self.act_path.with_name(ACT_FILE + ".tmp")
-        tmp.write_text(line, encoding="ascii")
+        # Text mode would translate the trailing LF to CR LF on Windows. The mod
+        # reads this file in binary and would then reject the line.
+        tmp.write_bytes(line.encode("ascii"))
         for attempt in range(200):  # the mod never sees a half-written action
             try:
                 tmp.replace(self.act_path)

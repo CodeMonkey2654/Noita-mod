@@ -51,7 +51,7 @@ class FileChannel:
 
     def _send(self, command: Command) -> None:
         temporary = self.act_path.with_name(ACT_NAME + ".tmp")
-        temporary.write_text(command.line(), encoding="ascii")
+        _write_lf(temporary, command.line())
         _replace(temporary, self.act_path)
 
     def _wait(self, seq: int) -> Packet:
@@ -84,6 +84,15 @@ def _seq_of(data: bytes) -> int:
     if len(data) < _PREFIX:
         return -1
     return int.from_bytes(data[8:12], "little")
+
+
+def _write_lf(path: Path, text: str) -> None:
+    """Write one ASCII action line that ends in LF, never CR LF."""
+    payload = text.encode("ascii")
+    if b"\r" in payload or not payload.endswith(b"\n"):
+        message = "action line must be LF-terminated ASCII without CR"
+        raise ValueError(message)
+    path.write_bytes(payload)
 
 
 def _replace(source: Path, dest: Path) -> None:

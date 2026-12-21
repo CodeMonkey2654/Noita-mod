@@ -650,10 +650,12 @@ end
 local function read_action(ch)
     local file = io.open(ch.act, "rb")
     if not file then return nil end
+    -- Binary mode keeps the CR that Windows text mode writes before LF. *l drops only LF.
     local line = file:read("*l")
     file:close()
+    line = string.gsub(line or "", "\r+$", "")
     local seq, move, vert, aim_bin, aim_r, fire, alt, wand, command, rep =
-        string.match(line or "", "^(%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%-?%d+) (%d+)$")
+        string.match(line, "^(%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%d+) (%-?%d+) (%d+)$")
     seq = tonumber(seq)
     if not seq or seq <= ch.seq then return nil end
     return {

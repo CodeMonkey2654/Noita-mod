@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from noita_rl.environment.command import Command
@@ -13,7 +14,7 @@ from noita_rl.environment.packet import Packet
 from noita_rl.settings import EnvironmentSettings, Settings
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    import pytest
 
 
 def test_exchange_round_trip(tmp_path: Path) -> None:
@@ -86,6 +87,37 @@ def test_exchange_round_trip(tmp_path: Path) -> None:
     assert packet.seq == command.seq + 1
     assert packet.echo_move == command.move
     assert channel.act_path.read_text(encoding="ascii") == command.with_seq(packet.seq).line()
+
+
+def test_action_line_is_lf_bytes_not_text_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows text mode would append CR, and the mod would ignore the action."""
+
+    def refuse_text(*_args: object, **_kwargs: object) -> int:
+        message = "text mode would append CR on Windows"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(Path, "write_text", refuse_text)
+    settings = Settings(
+        _env_file=None,
+        environment=EnvironmentSettings(channel_dir=tmp_path, step_timeout_s=2.0, poll_s=0.001),
+    )
+    channel = FileChannel(settings.environment, index=0)
+    command = Command(
+        seq=1,
+        move=2,
+        vert=0,
+        aim_bin=0,
+        aim_r=0,
+        fire=0,
+        alt=0,
+        wand=0,
+        cmd=-1,
+        repeat=4,
+    )
+    channel._send(command)  # noqa: SLF001
+    assert channel.act_path.read_bytes() == command.line().encode("ascii")
 
 
 def test_channel_root_honors_an_explicit_directory(tmp_path: Path) -> None:

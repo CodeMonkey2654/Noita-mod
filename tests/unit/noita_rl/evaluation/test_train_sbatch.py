@@ -9,7 +9,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from tests.unit.noita_rl.evaluation.cases import check
+
+# System32 bash.exe on Windows is the WSL launcher, not a native POSIX bash.
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="train.sbatch needs native POSIX bash; Windows System32 bash.exe is WSL",
+)
 
 _ROOT = Path(__file__).resolve().parents[4]
 _SCRIPT = _ROOT / "linux" / "rosie" / "train.sbatch"

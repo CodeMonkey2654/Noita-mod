@@ -456,6 +456,55 @@ def test_file_channel_runs_the_game_in_lockstep_with_python(
     assert game.eval("sleeps") >= _N14
 
 
+def test_crlf_action_presses_right_on_a_windows_channel_path(
+    game: LuaRuntime,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """A CR LF action file on a backslash channel path still holds right."""
+    game.execute(BIT)
+    game.execute(FFI_MOCK)
+    game.execute(AGENT.read_text())
+    joined = game.eval(r"""(function()
+        local slash = NoitaAgent.open_channel([[C:\git\Noita-mod\channel]], function() end)
+        local trail = NoitaAgent.open_channel([[C:\git\Noita-mod\channel\]], function() end)
+        return slash.act .. "\n" .. trail.act
+    end)()""")
+    assert joined == (
+        "C:\\git\\Noita-mod\\channel/noita_rl_act.txt\n"
+        "C:\\git\\Noita-mod\\channel\\noita_rl_act.txt"
+    )
+    game.execute(AGENT_MOCKS)
+    export_two_lessons(game)
+    windows = tmp_path / "channel"
+    windows.mkdir()
+    game.execute(f"""
+        settings["noita_rl.course_slot_1"] = "lesson_01,lesson_02"
+        settings["noita_rl.mode"] = "agent"
+        settings["noita_rl.channel"] = [[{windows.as_posix()}]]
+    """)
+    game.execute((EDITOR / "editor.lua").read_text())
+    game.execute("frame = 100; boot()")
+    # The bytes Windows text mode writes: LF translated to CR LF.
+    (windows / "noita_rl_act.txt").write_bytes(b"1 2 0 0 0 0 0 0 -1 4\r\n")
+    game.execute("frame = 101; noita_editor_update()")
+    game.execute("held_keys = {[4] = true}; frame = 102; noita_editor_pre_update()")
+    assert game.eval("control.mButtonDownRight") is True
+    assert game.eval("control.mButtonDownLeft") is False
+
+
+def test_send_writes_lf_action_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FileChannel.send must not use text mode, which appends CR on Windows."""
+
+    def refuse_text(*_args: object, **_kwargs: object) -> int:
+        message = "text mode would append CR on Windows and the mod would drop the action"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(Path, "write_text", refuse_text)
+    channel = FileChannel(tmp_path)
+    channel.send([2, 0, 0, 0, 0, 0, 0], repeat=4)
+    assert channel.act_path.read_bytes() == b"1 2 0 0 0 0 0 0 -1 4\n"
+
+
 def test_sandboxed_mod_has_no_channel(lua: LuaRuntime, tmp_path: Path) -> None:  # noqa: F811
     """Test sandboxed mod has no channel."""
     lua.execute(BIT)
