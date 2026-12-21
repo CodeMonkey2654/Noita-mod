@@ -455,6 +455,79 @@ end
 
 local PRESS_FRAME = {fire = "mButtonFrameFire", jump = "mButtonFrameJump", kick = "mButtonFrameKick"}
 
+-- A disabled ControlsComponent never turns mButtonDownFire into a shot. The gun reads the
+-- mouse click, and it treats that click as already consumed once mButtonLastFrameFire
+-- catches mButtonFrameFire. Keep the press one frame ahead on every held frame.
+function A.hold_fire(controls, frame, down)
+    local held = down == true
+    ComponentSetValue2(controls, "mButtonDownFire", held)
+    ComponentSetValue2(controls, "mButtonDownLeftClick", held)
+    if not held then return end
+    ComponentSetValue2(controls, "mButtonFrameFire", frame + 1)
+    ComponentSetValue2(controls, "mButtonFrameLeftClick", frame + 1)
+    ComponentSetValue2(controls, "mButtonLastFrameFire", frame)
+end
+
+local function quick_items(player)
+    if type(EntityGetAllChildren) ~= "function" or type(EntityGetName) ~= "function" then return nil end
+    local ok, children = pcall(EntityGetAllChildren, player)
+    if not ok or not children then return nil end
+    for _, child in ipairs(children) do
+        local ok_name, name = pcall(EntityGetName, child)
+        if ok_name and name == "inventory_quick" then
+            local ok_items, items = pcall(EntityGetAllChildren, child)
+            if ok_items then return items or {} end
+            return {}
+        end
+    end
+    return nil
+end
+
+local function slot_x_of(item)
+    if not item or item == 0 then return nil end
+    if type(EntityGetFirstComponentIncludingDisabled) ~= "function" then return nil end
+    if type(ComponentGetValue2) ~= "function" then return nil end
+    local ok_comp, comp = pcall(EntityGetFirstComponentIncludingDisabled, item, "ItemComponent")
+    if not ok_comp or not comp then return nil end
+    local ok, x, y = pcall(ComponentGetValue2, comp, "inventory_slot")
+    if ok and type(x) == "number" and (y == nil or y == 0) then return x end
+    return nil
+end
+
+-- wand is 1..4. Quick-inventory children are not in slot order; ItemComponent.inventory_slot.x is.
+function A.quick_item(player, slot_x)
+    local items = quick_items(player)
+    if not items then return nil end
+    for _, item in ipairs(items) do
+        if slot_x_of(item) == slot_x then return item end
+    end
+    return items[slot_x + 1]
+end
+
+-- mActiveItem alone is copied back from mActualActiveItem. Both have to move, and
+-- mForceRefresh makes the inventory system keep the new hand.
+function A.hold_wand(player, wand, frame)
+    if type(wand) ~= "number" or wand < 1 or wand > 4 then return end
+    if type(EntityGetFirstComponentIncludingDisabled) ~= "function" then return end
+    local item = A.quick_item(player, wand - 1)
+    if not item then return end
+    local ok_inv, inventory = pcall(EntityGetFirstComponentIncludingDisabled, player, "Inventory2Component")
+    if not ok_inv or not inventory then return end
+    local current
+    if type(ComponentGetValue2) == "function" then
+        local ok_cur, value = pcall(ComponentGetValue2, inventory, "mActualActiveItem")
+        if not ok_cur or value == nil or value == 0 then
+            ok_cur, value = pcall(ComponentGetValue2, inventory, "mActiveItem")
+        end
+        if ok_cur then current = value end
+    end
+    if current == item then return end
+    ComponentSetValue2(inventory, "mActiveItem", item)
+    ComponentSetValue2(inventory, "mActualActiveItem", item)
+    ComponentSetValue2(inventory, "mForceRefresh", true)
+    ComponentSetValue2(inventory, "mLastItemSwitchFrame", frame)
+end
+
 -- Drive the player for this frame. The ControlsComponent must be disabled ("enabled" =
 -- false) so Noita doesn't overwrite these fields from the real keyboard and mouse.
 -- state remembers presses between frames. Returns the button mask and the aim.
@@ -478,6 +551,11 @@ function A.apply_combat(player, controls, state, combat)
     local rise = vert == 1
     local down = vert == 2
     local function set(field, name, down_key)
+        if name == "fire" then
+            A.hold_fire(controls, frame, down_key)
+            state.down.fire = down_key == true
+            return
+        end
         ComponentSetValue2(controls, field, down_key)
         local frame_field = PRESS_FRAME[name]
         if frame_field and down_key and not state.down[name] then
@@ -500,19 +578,7 @@ function A.apply_combat(player, controls, state, combat)
     ComponentSetValue2(controls, "mAimingVectorNormalized", ax, ay)
     ComponentSetValue2(controls, "mAimingVectorNonZeroLatest", ax * 100, ay * 100)
     ComponentSetValue2(controls, "mMousePosition", x + ax * radius, y - 4 + ay * radius)
-    if wand >= 1 and wand <= 4 and type(EntityGetAllChildren) == "function" then
-        pcall(function()
-            local children = EntityGetAllChildren(player) or {}
-            local quick
-            for _, child in ipairs(children) do
-                if EntityGetName(child) == "inventory_quick" then quick = child end
-            end
-            local slots = quick and EntityGetAllChildren(quick) or {}
-            local item = slots[wand]
-            local inventory = EntityGetFirstComponentIncludingDisabled(player, "Inventory2Component")
-            if item and inventory then ComponentSetValue2(inventory, "mActiveItem", item) end
-        end)
-    end
+    pcall(A.hold_wand, player, wand, frame)
     local mask = (left and 1 or 0) + (right and 2 or 0) + (rise and (16 + 4) or 0) + (fire == 1 and 32 or 0)
     return mask, ax, ay
 end
@@ -522,6 +588,11 @@ function A.apply_controls(player, controls, state, from_mask)
     local frame = GameGetFrameNum()
     state.down = state.down or {}
     local function set(field, name, down)
+        if name == "fire" then
+            A.hold_fire(controls, frame, down)
+            state.down.fire = down == true
+            return
+        end
         ComponentSetValue2(controls, field, down)
         local frame_field = PRESS_FRAME[name]
         if frame_field and down and not state.down[name] then ComponentSetValue2(controls, frame_field, frame) end
@@ -569,7 +640,8 @@ end
 
 function A.release_controls(controls, state)
     for _, field in ipairs({"mButtonDownLeft", "mButtonDownRight", "mButtonDownUp", "mButtonDownDown",
-        "mButtonDownJump", "mButtonDownFly", "mButtonDownFire", "mButtonDownKick", "mButtonDownInteract"}) do
+        "mButtonDownJump", "mButtonDownFly", "mButtonDownFire", "mButtonDownLeftClick",
+        "mButtonDownKick", "mButtonDownInteract"}) do
         ComponentSetValue2(controls, field, false)
     end
     state.down = {}
