@@ -646,6 +646,42 @@ def test_closest_enemy_survives_a_full_quota(lua: LuaRuntime) -> None:  # noqa: 
     """)
 
 
+def test_propane_tank_uses_explode_on_damage_radius(lua: LuaRuntime) -> None:  # noqa: F811
+    """Barrels expose ExplodeOnDamageComponent.config_explosion, not ExplosiveComponent."""
+    entities = (ROOT / "mod/files/agent/entities.lua").as_posix()
+    lua.execute(f"Entities = dofile([[{entities}]])")
+    lua.execute("""
+        local asked = {}
+        function EntityGetInRadiusWithTag(_, _, _, tag)
+            if tag == "prop" then return {7} end
+            return {}
+        end
+        function EntityGetTransform() return 10, 0 end
+        function EntityGetIsAlive() return true end
+        function EntityGetFirstComponentIncludingDisabled(_, kind)
+            asked[#asked + 1] = kind
+            if kind == "ExplodeOnDamageComponent" then return 3 end
+            return nil
+        end
+        function ComponentGetValue2() return nil end
+        function ComponentObjectGetValue2(comp, group, name)
+            if comp == 3 and group == "config_explosion" and name == "explosion_radius" then
+                return 32
+            end
+            return nil
+        end
+        local state = {cx = 0, cy = 0, player = 0, spawned = {}}
+        Entities.fill(state)
+        local saw_real, saw_missing = false, false
+        for _, kind in ipairs(asked) do
+            if kind == "ExplodeOnDamageComponent" then saw_real = true end
+            if kind == "ExplosiveComponent" then saw_missing = true end
+        end
+        assert(saw_real and not saw_missing)
+        assert(math.abs(state.entities[36 * 24 + 16] - 0.5) < 1e-6)
+    """)
+
+
 def test_projectile_half_a_second_out_is_still_a_threat(lua: LuaRuntime) -> None:  # noqa: F811
     """t_cpa uses frames, so a shot 30 frames away is inside the 1.5 s horizon."""
     entities = (ROOT / "mod/files/agent/entities.lua").as_posix()

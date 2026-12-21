@@ -8,6 +8,9 @@
     Agent device: auto, cpu, mps, or cuda. Default cuda.
 .PARAMETER NoitaDir
     Steam Noita install. The mod is copied to NoitaDir\mods\noita_rl.
+.PARAMETER NoSync
+    Pass --no-sync to uv run so a local CUDA torch is not replaced from uv.lock.
+    Defaults to true. Pass -NoSync:$false to let uv sync.
 #>
 [CmdletBinding()]
 param(
@@ -17,8 +20,14 @@ param(
     [ValidateSet("auto", "cpu", "mps", "cuda")]
     [string]$Device = "cuda",
 
-    [string]$NoitaDir = "C:\Program Files (x86)\Steam\steamapps\common\Noita"
+    [string]$NoitaDir = "C:\Program Files (x86)\Steam\steamapps\common\Noita",
+
+    [switch]$NoSync
 )
+
+if (-not $PSBoundParameters.ContainsKey("NoSync")) {
+    $NoSync = $true
+}
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
@@ -43,6 +52,24 @@ function Test-LocalPort {
     } finally {
         $client.Close()
     }
+}
+
+function Wait-LocalPort {
+    param(
+        [int]$Port,
+        [int]$TimeoutSec
+    )
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        if (Test-LocalPort -Port $Port) { return }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    throw "Nothing accepted a connection on 127.0.0.1:${Port} within $TimeoutSec seconds"
+}
+
+function Get-UvPrefix {
+    if ($NoSync) { return "uv run --no-sync" }
+    return "uv run"
 }
 
 function Sync-NoitaMod {
@@ -83,9 +110,13 @@ Sync-NoitaMod -From $Source -To $Destination
 Set-Location -LiteralPath $Repo
 
 if (-not (Test-LocalPort -Port 5000)) {
+    $mlflow = "$(Get-UvPrefix) mlflow ui --host 127.0.0.1 --port 5000"
     Start-Process -FilePath "powershell.exe" `
         -WorkingDirectory $Repo `
-        -ArgumentList "-NoExit", "-NoProfile", "-Command", "uv run mlflow ui --host 127.0.0.1 --port 5000"
+        -ArgumentList "-NoExit", "-NoProfile", "-Command", $mlflow
+    # mlflow ui migrates mlflow.db on startup. Training must not migrate the same
+    # new database at the same time.
+    Wait-LocalPort -Port 5000 -TimeoutSec 30
 }
 
 $noita = Get-Process -Name "noita" -ErrorAction SilentlyContinue
@@ -107,7 +138,10 @@ $env:ENVIRONMENT__N_ENVS = "1"
 $env:CURRICULUM__STAGE = [string]$Stage
 $env:NOITA_EXE = Join-Path $NoitaDir "noita.exe"
 
-& uv run noita-rl train
+$train = @("run")
+if ($NoSync) { $train += "--no-sync" }
+$train += @("noita-rl", "train")
+& uv @train
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

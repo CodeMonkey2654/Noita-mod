@@ -14,7 +14,7 @@ Crowded scenes can contain more than 64 objects, so each family of entities has 
 
 - Up to **20 hostile or self-damaging projectiles**, including the player's own bombs, sawblades, and lightning when they can cause `friendly_fire`.
 - Up to **16 enemies**, with attack wind-up and aggro state from `AnimalAIComponent` and `AIAttackComponent`.
-- Up to **12 physics and explosive hazards** (`propane_tank`, `tnt`, `oil_barrel`, `acid_flask`, `thunderstone`, `lamp`), identified through `ExplosiveComponent` and `PhysicsBodyComponent`.
+- Up to **12 physics and explosive hazards** (`propane_tank`, `tnt`, `oil_barrel`, `acid_flask`, `thunderstone`, `lamp`), identified through `ExplodeOnDamageComponent` and `PhysicsBodyComponent`.
 - Up to **16 pickups, wands, chests, hearts, portals, and shops**.
 
 ## Types, Embeddings, and Content
@@ -45,7 +45,7 @@ Because entities form an unordered set, the encoder must be invariant to the ord
 | `12` | `hit_threat` | `exp(-miss_dist / (hitbox_r_px + 8.0))` if `0 < t_cpa < 90` frames (1.5 s at 60 fps), else `0` |
 | `13` | `t_cpa_norm` | `clamp(t_cpa / 90, 0, 1)` |
 | `14` | `proj_damage` | `log1p(damage * 25) / 5.0` (`ProjectileComponent`) |
-| `15` | `blast_radius` | `clamp(explosion_radius / 64.0, 0, 2)` (`ProjectileComponent` / `ExplosiveComponent`) |
+| `15` | `blast_radius` | `clamp(explosion_radius / 64.0, 0, 2)` (`ProjectileComponent` / `ExplodeOnDamageComponent.config_explosion`) |
 | `16` | `proj_gravity` | `clamp(gravity / 400.0, -1, 2)` |
 | `17` | `proj_bounces` | `clamp(bounces_left / 5.0, 0, 1)` |
 | `18` | `attack_windup` | `0..1` enemy attack readiness / `AIAttackComponent` cooldown (`1` = about to fire) |
