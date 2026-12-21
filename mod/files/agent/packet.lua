@@ -206,13 +206,32 @@ local function stamp(buf)
     end
 end
 
+local OUTCOME_AT = 23
+
+-- One byte at a time. string.byte(s, 1, n) returns n values, and LuaJIT rejects
+-- a 19454-byte slice with "string slice too long".
+local function checksum_text(text)
+    local c = 4294967295
+    for i = 1, #text do
+        if i < 13 or i > 16 then c = crc_byte(c, text:byte(i)) end
+    end
+    return xor32(c, 4294967295)
+end
+
+local function crc_bytes(value)
+    local chars = {}
+    for i = 1, 4 do
+        chars[i] = string.char(value % 256)
+        value = math.floor(value / 256)
+    end
+    return table.concat(chars)
+end
+
 function Packet.mark_desync(packet)
     if type(packet) ~= "string" or #packet ~= Packet.SIZE then return packet end
     if packet:sub(1, 4) ~= "NRCH" or packet:byte(5) ~= Packet.VERSION then return packet end
-    local buf = {packet:byte(1, #packet)}
-    buf[23] = 4
-    stamp(buf)
-    return stringify(buf, Packet.SIZE)
+    local patched = packet:sub(1, OUTCOME_AT - 1) .. string.char(4) .. packet:sub(OUTCOME_AT + 1)
+    return patched:sub(1, 12) .. crc_bytes(checksum_text(patched)) .. patched:sub(17)
 end
 
 function Packet.pack(state)

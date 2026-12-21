@@ -1,8 +1,12 @@
 """Module helpers."""
 
 # Copyright 2026 the Noita RL contributors.
+import ast
+import subprocess
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 
 import gymnasium as gym
 import numpy as np
@@ -298,6 +302,71 @@ def test_one_room_course_repeats(env: NoitaRLEnv) -> None:
         assert info["completed_courses"] == completed
         _, info = reset_to_target(env)
         assert info["room"] == 1
+
+
+def test_posix_runners_are_not_imported_at_module_scope() -> None:
+    """Importing the env must not load fcntl. Windows does not have that module."""
+    source = Path(__file__).resolve().parents[1] / "src" / "noita_rl" / "env.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            assert not module.startswith("noita_rl.platform.linux")
+            assert not module.startswith("noita_rl.platform.darwin")
+            assert module != "fcntl"
+        elif isinstance(node, ast.Import):
+            imported = {alias.name for alias in node.names}
+            assert "fcntl" not in imported
+    launcher = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_make_instance"
+    )
+    imported_inside = [
+        node.module
+        for node in ast.walk(launcher)
+        if isinstance(node, ast.ImportFrom) and node.module is not None
+    ]
+    assert "noita_rl.platform.linux.instance" in imported_inside
+    assert "noita_rl.platform.darwin.instance" in imported_inside
+
+
+def test_env_imports_when_fcntl_and_posix_runners_are_missing() -> None:
+    """The Windows import failure is fcntl inside the Linux runner."""
+    script = """
+import importlib.abc
+import sys
+
+class Block(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        blocked = {
+            "fcntl",
+            "noita_rl.platform.linux",
+            "noita_rl.platform.linux.instance",
+            "noita_rl.platform.darwin",
+            "noita_rl.platform.darwin.instance",
+        }
+        if fullname in blocked:
+            message = "No module named " + fullname
+            raise ModuleNotFoundError(message)
+        return None
+
+sys.meta_path.insert(0, Block())
+import noita_rl.env
+from noita_rl.env import HeadlessNoitaEnv, NoitaRLEnv
+print(NoitaRLEnv.__name__)
+print(HeadlessNoitaEnv.__name__)
+"""
+    completed = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    detail = completed.stderr or completed.stdout
+    assert completed.returncode == 0, detail
+    assert "NoitaRLEnv" in completed.stdout
+    assert "HeadlessNoitaEnv" in completed.stdout
 
 
 def test_step_requires_reset_and_valid_action(env: NoitaRLEnv, controls: RecordingInput) -> None:

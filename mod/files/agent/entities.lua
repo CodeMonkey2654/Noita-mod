@@ -145,6 +145,15 @@ local function number_field(comp, field)
     return nil
 end
 
+-- explosion_radius is not a field of ExplodeOnDamageComponent. It lives on
+-- config_explosion. Asking for a missing component or field makes Noita log every tick.
+local function object_number(comp, group, name)
+    if not comp or type(ComponentObjectGetValue2) ~= "function" then return nil end
+    local ok, value = pcall(ComponentObjectGetValue2, comp, group, name)
+    if ok and type(value) == "number" then return value end
+    return nil
+end
+
 local function consider(state, entity, raw)
     if not entity or entity == state.player or state.seen[entity] then return end
     if not still_alive(entity) then return end
@@ -187,11 +196,13 @@ local function consider(state, entity, raw)
         local own_harmless = owner == state.player and friendly ~= 1 and (raw.blast or 0) <= 0
         if own_harmless then raw.proj = false end
     end
-    local explosive = component(entity, "ExplosiveComponent")
+    local explosive = component(entity, "ExplodeOnDamageComponent")
     if explosive then
         raw.explosive = true
         raw.bucket = raw.bucket or "prop"
-        raw.blast = number_field(explosive, "explosion_radius") or raw.blast or 16
+        local radius = object_number(explosive, "config_explosion", "explosion_radius")
+        if radius ~= nil then raw.blast = radius end
+        raw.blast = raw.blast or 16
         raw.type_id = raw.type_id or 52
     end
     local attack = component(entity, "AIAttackComponent")

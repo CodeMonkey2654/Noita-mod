@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from noita_rl.environment.command import Command
@@ -13,7 +14,7 @@ from noita_rl.environment.packet import Packet
 from noita_rl.settings import EnvironmentSettings, Settings
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    import pytest
 
 
 def test_exchange_round_trip(tmp_path: Path) -> None:
@@ -86,6 +87,95 @@ def test_exchange_round_trip(tmp_path: Path) -> None:
     assert packet.seq == command.seq + 1
     assert packet.echo_move == command.move
     assert channel.act_path.read_text(encoding="ascii") == command.with_seq(packet.seq).line()
+
+
+def test_action_line_is_lf_bytes_not_text_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows text mode would append CR, and the mod would ignore the action."""
+
+    def refuse_text(*_args: object, **_kwargs: object) -> int:
+        message = "text mode would append CR on Windows"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(Path, "write_text", refuse_text)
+    settings = Settings(
+        _env_file=None,
+        environment=EnvironmentSettings(channel_dir=tmp_path, step_timeout_s=2.0, poll_s=0.001),
+    )
+    channel = FileChannel(settings.environment, index=0)
+    command = Command(
+        seq=1,
+        move=2,
+        vert=0,
+        aim_bin=0,
+        aim_r=0,
+        fire=0,
+        alt=0,
+        wand=0,
+        cmd=-1,
+        repeat=4,
+    )
+    channel._send(command)  # noqa: SLF001
+    assert channel.act_path.read_bytes() == command.line().encode("ascii")
+
+
+def test_reconnects_when_the_observation_is_already_past_zero(tmp_path: Path) -> None:
+    """A live game at seq 413 must see the next command, not seq 1."""
+    resumed = 413
+    directory = tmp_path / "noita_rl_env_0"
+    directory.mkdir()
+    observation = directory / "noita_rl_obs.bin"
+    observation.write_bytes(Packet.zeros(seq=resumed).encode())
+    settings = Settings(
+        _env_file=None,
+        environment=EnvironmentSettings(channel_dir=tmp_path, step_timeout_s=2.0, poll_s=0.001),
+    )
+    channel = FileChannel(settings.environment, index=0)
+    assert channel.seq == resumed
+
+    def respond() -> None:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if channel.act_path.is_file():
+                seq = int(channel.act_path.read_text(encoding="ascii").split()[0])
+                temporary = channel.obs_path.with_suffix(".bin.tmp")
+                temporary.write_bytes(Packet.zeros(seq=seq).encode())
+                temporary.replace(channel.obs_path)
+                return
+            time.sleep(0.001)
+
+    thread = threading.Thread(target=respond)
+    thread.start()
+    command = Command(
+        seq=0,
+        move=0,
+        vert=0,
+        aim_bin=0,
+        aim_r=0,
+        fire=0,
+        alt=0,
+        wand=0,
+        cmd=-1,
+        repeat=4,
+    )
+    packet = channel.exchange(command)
+    thread.join()
+    assert packet.seq == resumed + 1
+    assert channel.act_path.read_text(encoding="ascii").split()[0] == str(resumed + 1)
+
+
+def test_a_missing_or_invalid_observation_starts_at_zero(tmp_path: Path) -> None:
+    """No frame, or bytes that are not NRCH, does not invent a sequence."""
+    settings = Settings(
+        _env_file=None,
+        environment=EnvironmentSettings(channel_dir=tmp_path, step_timeout_s=2.0, poll_s=0.001),
+    )
+    fresh = FileChannel(settings.environment, index=0)
+    assert fresh.seq == 0
+    fresh.obs_path.write_bytes(b"not-a-frame")
+    again = FileChannel(settings.environment, index=0)
+    assert again.seq == 0
 
 
 def test_channel_root_honors_an_explicit_directory(tmp_path: Path) -> None:

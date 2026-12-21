@@ -31,7 +31,7 @@ _N11 = 2
 _N10 = -0.2
 _N9 = 28
 _N8 = 60
-_N7 = 102
+_N7 = 103
 _N6 = 150
 _N5 = 123456
 _N4 = 123456
@@ -266,8 +266,12 @@ def test_agent_mode_plays_the_course_and_obeys_numpad_commands(game: LuaRuntime)
     assert game.eval("enabled") is False  # the real keyboard never moves the agent's player
     assert game.eval("control.mButtonDownRight") is True
     assert game.eval("control.mButtonDownFire") is True
+    assert game.eval("control.mButtonDownLeftClick") is True
     assert game.eval("control.mButtonDownLeft") is False
+    # The gun consumes a click once last-frame catches the press frame, so the stamp stays ahead.
+    press_frame = 102
     assert game.eval("control.mButtonFrameFire") == _N7
+    assert game.eval("control.mButtonLastFrameFire") == press_frame
     assert tuple(game.eval("control.mAimingVectorNormalized").values()) == (1, 0)
     game.execute("frame = 103; noita_editor_update()")
     p = strip_packet(game)
@@ -456,6 +460,55 @@ def test_file_channel_runs_the_game_in_lockstep_with_python(
     assert game.eval("sleeps") >= _N14
 
 
+def test_crlf_action_presses_right_on_a_windows_channel_path(
+    game: LuaRuntime,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """A CR LF action file on a backslash channel path still holds right."""
+    game.execute(BIT)
+    game.execute(FFI_MOCK)
+    game.execute(AGENT.read_text())
+    joined = game.eval(r"""(function()
+        local slash = NoitaAgent.open_channel([[C:\git\Noita-mod\channel]], function() end)
+        local trail = NoitaAgent.open_channel([[C:\git\Noita-mod\channel\]], function() end)
+        return slash.act .. "\n" .. trail.act
+    end)()""")
+    assert joined == (
+        "C:\\git\\Noita-mod\\channel/noita_rl_act.txt\n"
+        "C:\\git\\Noita-mod\\channel\\noita_rl_act.txt"
+    )
+    game.execute(AGENT_MOCKS)
+    export_two_lessons(game)
+    windows = tmp_path / "channel"
+    windows.mkdir()
+    game.execute(f"""
+        settings["noita_rl.course_slot_1"] = "lesson_01,lesson_02"
+        settings["noita_rl.mode"] = "agent"
+        settings["noita_rl.channel"] = [[{windows.as_posix()}]]
+    """)
+    game.execute((EDITOR / "editor.lua").read_text())
+    game.execute("frame = 100; boot()")
+    # The bytes Windows text mode writes: LF translated to CR LF.
+    (windows / "noita_rl_act.txt").write_bytes(b"1 2 0 0 0 0 0 0 -1 4\r\n")
+    game.execute("frame = 101; noita_editor_update()")
+    game.execute("held_keys = {[4] = true}; frame = 102; noita_editor_pre_update()")
+    assert game.eval("control.mButtonDownRight") is True
+    assert game.eval("control.mButtonDownLeft") is False
+
+
+def test_send_writes_lf_action_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FileChannel.send must not use text mode, which appends CR on Windows."""
+
+    def refuse_text(*_args: object, **_kwargs: object) -> int:
+        message = "text mode would append CR on Windows and the mod would drop the action"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(Path, "write_text", refuse_text)
+    channel = FileChannel(tmp_path)
+    channel.send([2, 0, 0, 0, 0, 0, 0], repeat=4)
+    assert channel.act_path.read_bytes() == b"1 2 0 0 0 0 0 0 -1 4\n"
+
+
 def test_sandboxed_mod_has_no_channel(lua: LuaRuntime, tmp_path: Path) -> None:  # noqa: F811
     """Test sandboxed mod has no channel."""
     lua.execute(BIT)
@@ -595,6 +648,104 @@ def test_closest_enemy_survives_a_full_quota(lua: LuaRuntime) -> None:  # noqa: 
         assert(farthest < 260)
         assert(state.entity_mask[37] == 0)
     """)
+
+
+def test_propane_tank_uses_explode_on_damage_radius(lua: LuaRuntime) -> None:  # noqa: F811
+    """Barrels expose ExplodeOnDamageComponent.config_explosion, not ExplosiveComponent."""
+    entities = (ROOT / "mod/files/agent/entities.lua").as_posix()
+    lua.execute(f"Entities = dofile([[{entities}]])")
+    lua.execute("""
+        local asked = {}
+        function EntityGetInRadiusWithTag(_, _, _, tag)
+            if tag == "prop" then return {7} end
+            return {}
+        end
+        function EntityGetTransform() return 10, 0 end
+        function EntityGetIsAlive() return true end
+        function EntityGetFirstComponentIncludingDisabled(_, kind)
+            asked[#asked + 1] = kind
+            if kind == "ExplodeOnDamageComponent" then return 3 end
+            return nil
+        end
+        function ComponentGetValue2() return nil end
+        function ComponentObjectGetValue2(comp, group, name)
+            if comp == 3 and group == "config_explosion" and name == "explosion_radius" then
+                return 32
+            end
+            return nil
+        end
+        local state = {cx = 0, cy = 0, player = 0, spawned = {}}
+        Entities.fill(state)
+        local saw_real, saw_missing = false, false
+        for _, kind in ipairs(asked) do
+            if kind == "ExplodeOnDamageComponent" then saw_real = true end
+            if kind == "ExplosiveComponent" then saw_missing = true end
+        end
+        assert(saw_real and not saw_missing)
+        assert(math.abs(state.entities[36 * 24 + 16] - 0.5) < 1e-6)
+    """)
+
+
+def test_fire_click_stays_ahead_and_wand_uses_inventory_slot(agent: LuaRuntime) -> None:
+    """A held shot stays one frame ahead, and wand 2 is the item at inventory_slot.x = 1."""
+    agent.execute("""
+        local sets = {}
+        function ComponentSetValue2(comp, key, a, b)
+            sets[comp] = sets[comp] or {}
+            if b ~= nil then sets[comp][key] = {a, b} else sets[comp][key] = a end
+        end
+        function ComponentGetValue2(comp, key)
+            if key ~= "inventory_slot" then
+                local saved = sets[comp]
+                if saved then return saved[key] end
+                return nil
+            end
+            if comp == 11 then return 1, 0 end
+            if comp == 10 then return 0, 0 end
+            return nil
+        end
+        function EntityGetAllChildren(id)
+            if id == 1 then return {99} end
+            if id == 99 then return {20, 21} end
+            return nil
+        end
+        function EntityGetName(id)
+            if id == 99 then return "inventory_quick" end
+            return ""
+        end
+        function EntityGetFirstComponentIncludingDisabled(id, kind)
+            if id == 1 and kind == "Inventory2Component" then return 5 end
+            if id == 20 and kind == "ItemComponent" then return 11 end
+            if id == 21 and kind == "ItemComponent" then return 10 end
+            return nil
+        end
+        function EntityGetTransform() return 0, 0 end
+        local now = 50
+        function GameGetFrameNum() return now end
+        local state = {}
+        NoitaAgent.apply_combat(1, "controls", state, {
+            move = 0, vert = 0, aim_bin = 0, aim_r = 1, fire = 1, alt = 0, wand = 2, edge = true,
+        })
+        now = 51
+        NoitaAgent.apply_combat(1, "controls", state, {
+            move = 0, vert = 0, aim_bin = 0, aim_r = 1, fire = 1, alt = 0, wand = 2,
+        })
+        _G.controls = sets.controls
+        _G.inventory = sets[5]
+    """)
+    controls = agent.eval("controls")
+    inventory = agent.eval("inventory")
+    click_frame = 52
+    last_frame = 51
+    second_wand = 20
+    assert controls["mButtonDownFire"] is True
+    assert controls["mButtonDownLeftClick"] is True
+    assert controls["mButtonFrameFire"] == click_frame
+    assert controls["mButtonFrameLeftClick"] == click_frame
+    assert controls["mButtonLastFrameFire"] == last_frame
+    assert inventory["mActiveItem"] == second_wand
+    assert inventory["mActualActiveItem"] == second_wand
+    assert inventory["mForceRefresh"] is True
 
 
 def test_projectile_half_a_second_out_is_still_a_threat(lua: LuaRuntime) -> None:  # noqa: F811

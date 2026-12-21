@@ -19,6 +19,7 @@ OBS_NAME = "noita_rl_obs.bin"
 ACT_NAME = "noita_rl_act.txt"
 _ATTEMPTS = 200
 _PREFIX = 8
+_SEQ_END = 12
 
 
 def channel_root(settings: EnvironmentSettings) -> Path:
@@ -41,7 +42,7 @@ class FileChannel:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.obs_path = self.directory / OBS_NAME
         self.act_path = self.directory / ACT_NAME
-        self.seq = 0
+        self.seq = _resume_seq(self.obs_path)
 
     def exchange(self, command: Command) -> Packet:
         """Write the next sequence and wait for a CRC-valid observation."""
@@ -51,7 +52,7 @@ class FileChannel:
 
     def _send(self, command: Command) -> None:
         temporary = self.act_path.with_name(ACT_NAME + ".tmp")
-        temporary.write_text(command.line(), encoding="ascii")
+        _write_lf(temporary, command.line())
         _replace(temporary, self.act_path)
 
     def _wait(self, seq: int) -> Packet:
@@ -84,6 +85,29 @@ def _seq_of(data: bytes) -> int:
     if len(data) < _PREFIX:
         return -1
     return int.from_bytes(data[8:12], "little")
+
+
+def _resume_seq(path: Path) -> int:
+    """Continue after the sequence a running game has already published."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return 0
+    if len(raw) < _SEQ_END or raw[:4] != MAGIC:
+        return 0
+    seq = _seq_of(raw)
+    if seq < 0:
+        return 0
+    return seq
+
+
+def _write_lf(path: Path, text: str) -> None:
+    """Write one ASCII action line that ends in LF, never CR LF."""
+    payload = text.encode("ascii")
+    if b"\r" in payload or not payload.endswith(b"\n"):
+        message = "action line must be LF-terminated ASCII without CR"
+        raise ValueError(message)
+    path.write_bytes(payload)
 
 
 def _replace(source: Path, dest: Path) -> None:

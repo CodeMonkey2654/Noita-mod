@@ -34,7 +34,7 @@ Discrete angle bins are preferred over a continuous aim. A unimodal Gaussian ove
 | `vertical` | 3 | `0=idle, 1=up(jump+fly), 2=down` | `mButtonDownJump` + `mButtonDownFly` + `mButtonDownUp` / `mButtonDownDown` |
 | `aim_angle` | 24 | `k ∈ 0..23`, `θ = k * 15°` | `ax = cos(θ), ay = sin(θ)` → `mAimingVector(ax*r, ay*r)`, `mMousePosition(cx+ax*r, cy+ay*r)` |
 | `aim_radius` | 3 | `0=32px, 1=96px, 2=192px` | `r` above (matters for bombs, digging, teleport bolt) |
-| `fire` | 2 | `0=off, 1=fire` | `mButtonDownFire` + rising-edge `mButtonFrameFire = frame` |
+| `fire` | 2 | `0=off, 1=fire` | `mButtonDownFire` and `mButtonDownLeftClick`, press frame `GameGetFrameNum() + 1` every held frame |
 | `alt` | 5 | `0=none, 1=kick, 2=interact, 3=water, 4=throw` | `mButtonDownKick` / `mButtonDownInteract` / quick-switch water flask + right-click spray / throw |
 | `wand` | 5 | `0=keep, 1..4=slot 0..3` | `Inventory2Component` active item switch (no-op if slot empty, masked!) |
 

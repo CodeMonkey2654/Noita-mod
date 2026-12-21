@@ -13,8 +13,6 @@ import gymnasium as gym
 import numpy as np
 
 from noita_rl.channel import NO_COMMAND, FileChannel
-from noita_rl.platform.darwin.instance import DarwinNoitaInstance
-from noita_rl.platform.linux.instance import NoitaInstance
 from noita_rl.settings import Settings
 from noita_rl.telemetry.agent_packet import (
     BUTTONS,
@@ -645,7 +643,25 @@ def _make_instance(
     render_threads: int,
     overlay: bool,
 ) -> GameProcess:
-    """Launch the platform-specific headless game."""
+    """
+    Launch the platform-specific headless game.
+
+    Linux and macOS runners import POSIX-only modules such as fcntl. Those
+    imports stay inside this function so Windows can import the env.
+    """
     if sys.platform == "darwin":
+        from noita_rl.platform.darwin.instance import DarwinNoitaInstance  # noqa: PLC0415
+
         return DarwinNoitaInstance(game_dir, workdir, rooms, overlay=overlay)
-    return NoitaInstance(game_dir, workdir, rooms, render_threads=render_threads, overlay=overlay)
+    if sys.platform == "linux":
+        from noita_rl.platform.linux.instance import NoitaInstance  # noqa: PLC0415
+
+        return NoitaInstance(
+            game_dir,
+            workdir,
+            rooms,
+            render_threads=render_threads,
+            overlay=overlay,
+        )
+    message = "Headless Noita instances run on Linux and macOS"
+    raise RuntimeError(message)

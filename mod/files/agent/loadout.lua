@@ -274,6 +274,32 @@ local function active_id(player)
     return field(inventory, "mActiveItem") or 0
 end
 
+-- EntityGetAllChildren is not slot order. ItemComponent.inventory_slot.x is the quick slot.
+local function slot_index(entity)
+    local item = component_of(entity, "ItemComponent")
+    if not item or type(ComponentGetValue2) ~= "function" then return nil end
+    local ok, x, y = pcall(ComponentGetValue2, item, "inventory_slot")
+    if ok and type(x) == "number" and x >= 0 and x <= 7 and (y == nil or y == 0) then
+        return x + 1
+    end
+    return nil
+end
+
+local function ordered_children(children)
+    local by_slot, any = {}, false
+    for _, entity in ipairs(children) do
+        local index = slot_index(entity)
+        if index and by_slot[index] == nil then
+            by_slot[index] = entity
+            any = true
+        end
+    end
+    if not any then return children end
+    local key = {}
+    for i = 1, 8 do key[i] = by_slot[i] end
+    return key
+end
+
 function Loadout.fill(state)
     local override = state.run and state.run.spell_override
     if override then
@@ -285,8 +311,10 @@ function Loadout.fill(state)
         publish(state, false)
         return
     end
-    local key, active = {}, active_id(state.player)
-    for i = 1, math.min(8, #children) do key[i] = children[i] end
+    local active = active_id(state.player)
+    local ordered = ordered_children(children)
+    local key = {}
+    for i = 1, math.min(8, #ordered) do key[i] = ordered[i] end
     local stamp = state.inventory_stamp or 0
     local joined = table.concat(key, ",") .. ":" .. tostring(stamp)
     if joined == cache_key and stamp == cache_stamp then
